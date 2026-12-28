@@ -282,8 +282,8 @@ final class CruiseChecks {
                 2, List.of(), Map.of(), Set.of(), Map.of(), Set.of());
         var terrain = new Terrain(ground.known(), new Window(320)::read);
         for (int onset : new int[] {3, 6, 10, 11}) {
-            // Test the timeout high enough to remain clear of the launch pad.
-            var task = onset <= 6 ? ground : air;
+            // The full accepted delay must be survivable even over the launch pad.
+            var task = onset <= 10 ? ground : air;
             var pilot = new Cruise(task, terrain, 1);
             var sim = new Replay(task, terrain);
             int fire = task == air ? 1 : 2;
@@ -608,6 +608,7 @@ final class CruiseChecks {
         departure();
         coveredDeparture();
         ignitionCorner();
+        ignitionLedge();
         ceiling();
         clearance();
         diagnostics();
@@ -915,6 +916,25 @@ final class CruiseChecks {
         require(f.position().x() < 4.7 && f.position().x() > 4.68, "jamb clearance");
     }
 
+    private static void ignitionLedge() {
+        var input = task(120, 1);
+        var ledge = new Cell(0, 64, 1);
+        var map = new Terrain(input.known(), c -> c.equals(ledge) || c.y() < 64 ? WALL : Block.AIR);
+        var sim = new Replay(input, map);
+        var look = new Physics.Look(0, 0);
+        sim.initial();
+        sim.step(look, Set.of(Action.JUMP));
+        var jump = sim.frame(Replay.Result.RUNNING);
+        var ahead = Physics.glide(jump.velocity(), look, true);
+        var launch = sim.frame(sim.step(look, Set.of(Action.DEPLOY, Action.IGNITE)));
+        var client = sim.frame(sim.step(look, Set.of(), true, 0));
+        var server = Physics.glide(ahead.velocity(), look, true);
+        require(client.result() == Replay.Result.RUNNING && client.position().y() > 65
+                && launch.position().y() + server.move().y() < 65, "ignition heights straddle ledge");
+        require(sim.checkLateral(launch.position(), server.move()) == Replay.Result.BLOCKED,
+                "early thrust hits the ledge below the client");
+    }
+
     private static void coveredDeparture() {
         var task = Scenario.parseTask("""
                 flight 1
@@ -945,8 +965,10 @@ final class CruiseChecks {
         var terrain = new Terrain(task.known(), tunnel::read);
         for (int height : new int[] {3, 1}) {
             tunnel.height = height;
-            int fire = height == 3 ? 2 : 8;
-            for (int delay = 1; delay <= 2; delay++) {
+            int fire = height == 3 ? 4 : 8;
+            // A short glide before ignition keeps the high passage usable
+            // through the full onset window. The low pass has less time.
+            for (int delay = 1; delay <= (height == 3 ? 10 : 2); delay++) {
                 for (int burn = 20; burn <= 31; burn++) {
                     var pilot = new Cruise(task, terrain, 1);
                     var real = new Replay(task, terrain);

@@ -118,12 +118,15 @@ public final class Replay {
 
     Terrain snapshot() { return terrain; }
 
-    // The integrated server may start thrust before the client sees the
-    // rocket. Check the resulting lateral motion at the predicted glide
-    // height, anchored to the last client position at each tick.
+    // A server-side impulse can halve the upward velocity before the client
+    // sees the rocket. Sweep the whole height interval on the horizontal
+    // substep, anchored to the last client position at each tick.
     Result checkLateral(Vec from, Vec move) {
         if (move.horizontal() <= .3) return Result.RUNNING;
-        Hit hit = terrain.motion(from.withY(position.y()), move.withY(0), Terrain.GLIDING, null);
+        double serverY = from.y() + move.y();
+        double low = Math.min(serverY, position.y());
+        double height = Terrain.GLIDING + Math.abs(position.y() - serverY);
+        Hit hit = terrain.motion(from.withY(low), move.withY(0), height, null);
         return hit.kind() == Kind.CLEAR ? Result.RUNNING : violation(hit);
     }
 

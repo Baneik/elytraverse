@@ -512,6 +512,12 @@ public final class Cruise {
         // on issued commands. Escape maneuvers retain full authority.
         if (endurance != null && alternative == 0 && d > CRUISE_DISTANCE)
             pitch = Endurance.slew(f.look().pitch(), pitch);
+        // While the first impulse is overdue a steep climb can cost more lift
+        // than the remaining speed supplies. Compare both unpowered moves.
+        // The chosen look must still pass the normal powered clearance checks.
+        if (lateTicks > 0 && f == frame && alternative == 0 && pitch != 0
+                && Physics.glide(v, look(yaw, 0), false).move().y()
+                        > Physics.glide(v, look(yaw, pitch), false).move().y()) pitch = 0;
         if (alternative == RECOVER) {
             // Lift for one tick, then level under thrust. A missing impulse
             // is visible only on the following tick, even on the first move.
@@ -1016,7 +1022,7 @@ public final class Cruise {
             Replay.Frame first, Replay.Frame unknown) {
         int burn = minimumBurn(0) + BURN_SPREAD;
         var edges = new ArrayDeque<Launch.Exit>();
-        for (int delay : new int[] {0, Launch.Exit.DROP}) {
+        for (int delay : new int[] {Launch.Exit.RISE, 0, Launch.Exit.DROP}) {
             var centers = new ArrayDeque<Launch.Exit>();
             int forward = 1;
             while (true) {
@@ -1039,7 +1045,7 @@ public final class Cruise {
                 }
                 // Give the lower approach a share of the same budget before
                 // spending it on small corrections to an obstructed heading.
-                if (centers.isEmpty() && (delay == 0 || edges.isEmpty())) break;
+                if (centers.isEmpty() && (delay != Launch.Exit.DROP || edges.isEmpty())) break;
                 attempts++;
                 exit = centers.isEmpty() ? edges.remove() : centers.remove();
                 var d = checkExit(preview);

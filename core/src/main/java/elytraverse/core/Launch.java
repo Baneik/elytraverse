@@ -75,11 +75,22 @@ final class Launch {
     // All changes of pitch stay in the same vertical plane, so the angular
     // projection below also applies to a pull-up under an overhang.
     record Exit(int delay, int forward, int impulses, int burn, double bearing) {
-        // Six lift-free glide ticks leave the feet about 0.69 above the floor
-        // and descending. Counter level gravity with the vertical component
-        // of thrust to keep the following low pass from sinking into the floor.
-        static final int DROP = 6, MAX_FORWARD = 8;
+        // Two lift-free ticks roughly halve the upward speed. Leveling then
+        // keeps the feet between one and two blocks above the launch pad
+        // across the usual onset window. Six ticks instead start a low pass
+        // with the feet descending at about 0.69 blocks above the floor.
+        static final int RISE = 2, DROP = 6, MAX_FORWARD = 8;
         private static final double LOW_PITCH = -toDegrees(asin(.02 / .85));
+        private static final double DROP_PITCH = preserveDescent();
+
+        // An early server impulse halves the descent speed just before entry.
+        // Replace that half on the ignition tick, then fly the level segment.
+        private static double preserveDescent() {
+            var v = Physics.travel(Vec.ZERO, true, true).velocity();
+            for (int i = 0; i < DROP; i++) v = Physics.glide(v, new Look(0, 90), false).velocity();
+            double descent = Physics.glide(v, new Look(0, 0), false).move().y();
+            return -toDegrees(asin(.5 * descent / .85));
+        }
 
         int fire() {
             return 2 + delay;
@@ -96,6 +107,7 @@ final class Launch {
 
         private double pitch(int tick, int used) {
             if (tick < fire()) return 90;
+            if (delay == DROP && tick == fire()) return DROP_PITCH;
             if (used >= forward) return -90;
             return delay == 0 ? 0 : LOW_PITCH;
         }
