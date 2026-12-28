@@ -809,6 +809,12 @@ public final class Cruise {
                     && !first.actions().contains(IGNITE)
                     && task.target().distance(f.position()) > APPROACH_RADIUS)
                 proximity = nearObstacle(f.position(), state.frame.position());
+            // A delayed removal can add another impulse to this turn.
+            // Check nearby clearance on that branch without committing it
+            // to the same maneuver for the entire nominal horizon.
+            if (i == 0 && !trial && !predicting && canExtendBurn(state.frame)
+                    && !check(possibleImpulse(state), CLEARANCE_TICKS, alt, duration, climbPitch, first, null))
+                return false;
             if (preview != null) preview.add(state.frame);
         }
         return true;
@@ -1320,7 +1326,7 @@ public final class Cruise {
         return seekAlternate;
     }
 
-    private enum Outlook { LANDING, BLOCKED, SLIDING, UNCERTAIN }
+    private enum Outlook { LANDING, BLOCKED, SLIDING, BUDGET, UNCERTAIN }
 
     private void rejoin(Corridor route) {
         corridor = route;
@@ -1354,7 +1360,7 @@ public final class Cruise {
             pilot.sample(early, offset);
             if (pilot.frame.result() == Replay.Result.SUCCESS) return Outlook.LANDING;
         }
-        return Outlook.UNCERTAIN;
+        return forecastWork >= limit ? Outlook.BUDGET : Outlook.UNCERTAIN;
     }
 
     private Decision monitor(Decision d, boolean preview) {
@@ -1362,8 +1368,12 @@ public final class Cruise {
                 || !arrival.isEmpty() || exit != null || endurance != null || !stock(frame)) return d;
         boolean ignite = d.command().actions().contains(IGNITE);
         boolean covered = corridor != null || extending || trialEstimate != null || Double.isFinite(ceiling);
-        boolean last = ignite && remainingRockets(frame) == 1 && covered;
-        boolean rolling = extending && (checkedBurn != frame.requested() || frame.tick() >= nextForecast);
+        // A previously verified passage can close. Check the glide while
+        // there is still room to land, even before the last ignition is due.
+        boolean reserve = covered && remainingRockets(frame) == 1;
+        boolean last = ignite && reserve;
+        boolean rolling = (extending || reserve)
+                && (checkedBurn != frame.requested() || frame.tick() >= nextForecast);
         if (!last && (ignite || !rolling && (!contactAhead || brakeEarly))) return d;
 
         checkedBurn = frame.requested();
@@ -1377,7 +1387,7 @@ public final class Cruise {
             brakeEarly = true;
             forecastWork += d.work();
             d = select(preview, false);
-            last = covered && remainingRockets(frame) == 1 && d.command() != null
+            last = reserve && d.command() != null
                     && d.command().actions().contains(IGNITE);
             if (last) ahead = forecast(view, null, d.command(), true, true, 0);
         }
@@ -1396,9 +1406,18 @@ public final class Cruise {
             return d;
         var guide = Corridor.search(view, frame, task.target().center(), false, false);
         if (guide != null) {
-            if (last && (forecast(view, null, d.command(), true, true, BURN_SPREAD / 2) != Outlook.BLOCKED
-                    || forecast(view, null, d.command(), true, false, BURN_SPREAD / 2 + 1) != Outlook.BLOCKED))
-                return d;
+            if (last) {
+                var middle = forecast(view, null, d.command(), true, true, BURN_SPREAD / 2);
+                if (middle == Outlook.BLOCKED)
+                    middle = forecast(view, null, d.command(), true, false, BURN_SPREAD / 2 + 1);
+                if (middle != Outlook.BLOCKED) {
+                    // Both extremes failed. If the shared budget runs out,
+                    // prefer a proven diversion, keeping the checked local
+                    // command available if no such landing exists.
+                    seekAlternate = middle == Outlook.BUDGET;
+                    return d;
+                }
+            }
             int spent = forecastWork;
             forecastWork = 0;
             boolean verified = forecast(view, guide, null, true, true, 0) == Outlook.LANDING
@@ -1832,20 +1851,25 @@ public final class Cruise {
                 : rejected("UNKNOWN", unknown, attempts);
     }
 
+    private static boolean canExtendBurn(Replay.Frame f) {
+        return f.mode() == Mode.GLIDE && f.result() == Replay.Result.RUNNING
+                && f.thrust() && f.boostLeft() == 0 && f.requested() > 0;
+    }
+
     // Entity removal and creation need not arrive at the same tick offset.
-    // At the end of the modeled window keep just one uncertain impulse. The
-    // next decision checks both branches and cannot ignite over a live rocket.
-    // Never extend hypothetical burns in static trials or forward simulations.
+    // Only a matching observation can renew the one uncertain impulse.
     public Replay.Frame observeLive(Vec velocity) {
         observe(velocity);
-        if (frame.mode() == Mode.GLIDE && frame.result() == Replay.Result.RUNNING
-                && frame.thrust() && frame.boostLeft() == 0 && frame.requested() > 0
-                && Guidance.dist(velocity, frame.velocity()) < 1e-6) {
-            var possible = current.world.possibleImpulse();
-            frame = possible.frame(frame.result());
-            current = new Next(possible, frame, current.lead);
+        if (canExtendBurn(frame) && Guidance.dist(velocity, frame.velocity()) < 1e-6) {
+            current = possibleImpulse(current);
+            frame = current.frame;
         }
         return frame;
+    }
+
+    private static Next possibleImpulse(Next state) {
+        var possible = state.world.possibleImpulse();
+        return new Next(possible, possible.frame(state.frame.result()), state.lead);
     }
 
     public Replay.Frame observe(Vec velocity) {

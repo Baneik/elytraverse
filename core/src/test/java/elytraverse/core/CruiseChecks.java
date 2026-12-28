@@ -380,9 +380,13 @@ final class CruiseChecks {
         require(new Cruise(input, map, 1).decide(false).command() == null, "short narrow frontier");
     }
 
+    private enum Tunnel { CONTINUOUS, HAZARDOUS, OPEN_ENDS }
+
     // The passage closes after the launch proof. The last request must
     // stay unissued even when the entire approach floor is hazardous.
-    private static void rocketReserve(boolean hazard) {
+    private static void rocketReserve(int delay, int burn, Tunnel tunnel, boolean close) {
+        boolean finite = tunnel == Tunnel.OPEN_ENDS;
+        boolean hazard = tunnel == Tunnel.HAZARDOUS;
         var input = Scenario.parseTask("""
                 flight 1
                 known -512 -64 -512 512 319 512
@@ -391,46 +395,47 @@ final class CruiseChecks {
                 target pad 0.5 200 150.5 0.6 0
                 limits 1200 2 0.35 0.2
                 """);
-        for (int sample = 0; sample < 24; sample++) {
-            int delay = 1 + sample % 2, burn = 20 + sample / 2;
-            boolean[] closed = {false};
-            var map = new Terrain(input.known(), c -> {
-                if (c.y() == 199 && Math.abs(c.x()) <= 1 && Math.abs(c.z() - 150) <= 1)
-                    return GOAL;
-                if (c.y() < 200) return hazard && c.z() > 3 ? RISK : WALL;
-                return c.y() >= 212 || Math.abs(c.x()) >= 10 || closed[0] && c.z() == 80
-                        ? WALL : Block.AIR;
-            });
-            var pilot = new Cruise(input, map, "11");
-            var sim = new Replay(input, map);
-            var f = sim.initial();
-            int fire = -100;
-            while (true) {
-                if (f.tick() == 8) closed[0] = true;
-                var d = pilot.decide(sample % 2 == 0);
-                if (d.command() == null) {
-                    require(d.status().equals("ROCKET_RESERVE") && !pilot.awaitingCoast()
-                                    && f.requested() == 1 && f.available() == 1,
-                            "preserve a usable last rocket " + d.status());
-                    var state = new Start(f.mode(), f.position(), f.velocity(), f.look());
-                    var alt = Diversion.find(input, f, pilot.ignitionHoldUntil(), state, 420,
-                            c -> map.at(c.x(), c.y(), c.z()));
-                    require(alt.status().equals(hazard ? "NO_SITE" : "VERIFIED"), alt.status());
-                    break;
-                }
-                if (f.tick() == 0) require(pilot.estimate().enough(), "launch before closure");
-                var cmd = d.command();
-                if (cmd.actions().contains(Action.IGNITE)) {
-                    require(fire < 0, "spent escape rocket");
-                    fire = f.tick() + 1;
-                }
-                int age = f.tick() + 1 - fire;
-                f = sim.frame(sim.step(cmd.look(), cmd.actions(), age == 1, age == delay ? burn : 0));
-                var observed = pilot.observe(f.velocity());
-                require(observed.position().equals(f.position()) && observed.velocity().equals(f.velocity())
-                                && observed.result() == f.result(), "reserve forecast altered live state");
+        boolean[] closed = {false};
+        var map = new Terrain(input.known(), c -> {
+            // With open ends, geometry alone can still suggest a long detour.
+            if (finite && (Math.abs(c.x()) > 10 || c.z() < -12 || c.z() > 162 || c.y() < 199 || c.y() > 212))
+                return Block.AIR;
+            if (c.y() == 199 && Math.abs(c.x()) <= 1 && Math.abs(c.z() - 150) <= 1)
+                return GOAL;
+            if (c.y() < 200) return hazard && c.z() > 3 ? RISK : WALL;
+            return c.y() >= 212 || Math.abs(c.x()) >= 10 || closed[0] && c.z() == 80
+                    ? WALL : Block.AIR;
+        });
+        var pilot = new Cruise(input, map, "11");
+        var sim = new Replay(input, map);
+        var f = sim.initial();
+        int fire = -100;
+        while (f.result() == Replay.Result.RUNNING) {
+            if (f.tick() == 8) closed[0] = close;
+            var d = pilot.decide(delay % 2 == 1);
+            if (d.command() == null || pilot.seekAlternate()) {
+                require(close && (d.status().equals("ROCKET_RESERVE") || finite && pilot.seekAlternate())
+                                && !pilot.awaitingCoast() && f.requested() == 1 && f.available() == 1,
+                        "preserve a usable last rocket " + delay + "/" + burn + " " + d.status());
+                var state = new Start(f.mode(), f.position(), f.velocity(), f.look());
+                var alt = Diversion.find(input, f, pilot.ignitionHoldUntil(), state, 420,
+                        c -> map.at(c.x(), c.y(), c.z()));
+                require(alt.status().equals(hazard ? "NO_SITE" : "VERIFIED"), alt.status());
+                return;
             }
+            if (f.tick() == 0) require(pilot.estimate().enough(), "launch before closure");
+            var cmd = d.command();
+            if (cmd.actions().contains(Action.IGNITE)) {
+                require(!close || fire < 0, "spent escape rocket");
+                fire = f.tick() + 1;
+            }
+            int age = f.tick() + 1 - fire;
+            f = sim.frame(sim.step(cmd.look(), cmd.actions(), age == 1, age == delay ? burn : 0));
+            var observed = finite ? pilot.observeLive(f.velocity()) : pilot.observe(f.velocity());
+            require(observed.position().equals(f.position()) && observed.velocity().equals(f.velocity())
+                            && observed.result() == f.result(), "reserve forecast altered live state");
         }
+        require(!close && f.result() == Replay.Result.SUCCESS, "open route " + f.result());
     }
 
     private static void brakingReserve(double distance, int rockets) {
@@ -586,8 +591,17 @@ final class CruiseChecks {
         climbAroundDeck(8, 1, true);
         narrowFrontier();
         changedPassage();
-        rocketReserve(false);
-        rocketReserve(true);
+        for (int delay = 1; delay <= 2; delay++)
+            for (int burn = 20; burn <= 31; burn++) {
+                rocketReserve(delay, burn, Tunnel.CONTINUOUS, true);
+                rocketReserve(delay, burn, Tunnel.HAZARDOUS, true);
+            }
+        for (boolean close : new boolean[] {false, true}) {
+            rocketReserve(3, 30, Tunnel.OPEN_ENDS, close);
+            rocketReserve(5, 31, Tunnel.OPEN_ENDS, close);
+            rocketReserve(7, 32, Tunnel.OPEN_ENDS, close);
+            rocketReserve(1, 34, Tunnel.OPEN_ENDS, close);
+        }
         brakingReserve(2.2, 0);
         brakingReserve(2.6, 1);
         partialRoof();
