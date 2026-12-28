@@ -15,6 +15,7 @@ import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 
 import static elytraverse.fabric.Messages.tr;
 
@@ -27,7 +28,8 @@ import java.util.Map;
 /** The external server process owns setup. Only ordinary client observations reach the pilot. */
 public final class DedicatedChecks implements ClientModInitializer {
     private record Site(int x, int y, int z) {}
-    private record Trial(String name, Site start, Site goal, int wings, int stock, boolean logout, boolean watchIgnition) {}
+    private record Trial(String name, Site start, Site goal, int wings, int stock, boolean logout,
+            boolean watchIgnition, int timeoutTicks) {}
 
     private final int port = Integer.getInteger("elytraverse.testPort");
     private final Path root = FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize();
@@ -35,6 +37,7 @@ public final class DedicatedChecks implements ClientModInitializer {
     private Trial trial;
     private boolean connecting, joined, submitted, ignited, signalled, touched, manual;
     private int age, settle, ended, index;
+    private int minAhead = -1;
     private Journal.Sample last;
 
     @Override
@@ -75,8 +78,23 @@ public final class DedicatedChecks implements ClientModInitializer {
                 .orElseThrow().onPress(new KeyEvent(257, 0, 0));
     }
 
+    // Only inspect chunks the client already has. Never feed the measurement
+    // back into the controller or request terrain from the test server.
+    private void sampleAhead(Minecraft mc) {
+        if (mc.level == null || !last.gliding() || last.v().horizontal() < .5) return;
+        var dir = last.v().scale(1 / last.v().horizontal());
+        int distance = 0;
+        while (distance < 128) {
+            var p = last.p().add(dir.scale(distance + 8));
+            if (mc.level.getChunkSource().getChunk((int) Math.floor(p.x()) >> 4,
+                    (int) Math.floor(p.z()) >> 4, ChunkStatus.FULL, false) == null) break;
+            distance += 8;
+        }
+        minAhead = minAhead < 0 ? distance : Math.min(minAhead, distance);
+    }
+
     private void tick(Minecraft mc) throws IOException {
-        if (++age > (submitted ? 2100 : 600))
+        if (++age > (submitted ? trial.timeoutTicks() : 600))
             throw new IllegalStateException("Stalled at " + index + " screen="
                     + Game.screen(mc) + " last=" + last);
         if (Files.exists(root.resolve("stop"))) {
@@ -151,12 +169,14 @@ public final class DedicatedChecks implements ClientModInitializer {
                         "floor", mc.level.getBlockState(feet.below()).toString()));
             }
             Settings.INSTANCE.disconnectOnDiversion = trial.logout;
+            minAhead = -1;
             Elytraverse.depart(mc, new Place(trial.name, trial.goal.x, trial.goal.y, trial.goal.z, 0, null));
             submitted = true;
             age = 0;
             return;
         }
         var active = Elytraverse.active;
+        if (trial.name.startsWith("natural-") && age % 5 == 0) sampleAhead(mc);
         if (trial.watchIgnition && !ignited && active != null && active.flying() && active.current().requested() > 0) {
             report("ignition", last);
             ignited = true;
@@ -189,7 +209,8 @@ public final class DedicatedChecks implements ClientModInitializer {
         if (++ended < 12) return;
         boolean left = mc.level == null && mc.getConnection() == null;
         report("result", Map.of("reason", reason, "left", left, "last", last,
-                "stock", left ? -1 : stock(mc), "run", Elytraverse.lastDirectory.getFileName().toString()));
+                "stock", left ? -1 : stock(mc), "minAhead", minAhead,
+                "run", Elytraverse.lastDirectory.getFileName().toString()));
         System.out.println("DEDICATED " + trial.name + " " + reason + " disconnected=" + left);
         if (left && trial.name.endsWith("-exit")) connecting = joined = false;
         trial = null;

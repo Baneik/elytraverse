@@ -48,7 +48,7 @@ def start(args, cwd, **kwargs):
 
 
 class Server:
-    def __init__(self, folder, port, seed, jar):
+    def __init__(self, folder, port, seed, jar, view_distance):
         if jar != VANILLA:
             (folder / "cache").mkdir()
             shutil.copyfile(VANILLA, folder / "cache/mojang_26.2.jar")
@@ -69,7 +69,7 @@ class Server:
             f"server-ip=127.0.0.1\nserver-port={port}\nmax-players=1\n"
             "online-mode=false\nenforce-secure-profile=false\nenable-rcon=false\nenable-query=false\n"
             f"{world}\n"
-            "difficulty=peaceful\nspawn-protection=0\nview-distance=12\nsimulation-distance=6\n"
+            f"difficulty=peaceful\nspawn-protection=0\nview-distance={view_distance}\nsimulation-distance=6\n"
             "gamemode=survival\npause-when-empty-seconds=-1\n")
         self.proc = start(["java", "-Xmx1500M", "-jar", str(jar), "nogui"], folder,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
@@ -226,7 +226,7 @@ def copy_regions(world, target, paperclip):
     print("Copied", len(files), "region files from", world, flush=True)
 
 
-def setup(server, name, index, sites):
+def setup(server, name, index, sites, natural_rockets):
     tunnel = name.startswith("divert")
     y = 200 if tunnel else -60
     stock = 2 if tunnel else 16
@@ -234,6 +234,7 @@ def setup(server, name, index, sites):
     wings = 0 if outfit else 8 if name == "swap" else 432
     if sites:
         origin, goal = sites
+        stock = natural_rockets
     else:
         distance = 150 if tunnel else {"main": 64, "offhand": 160, "pack": 320, "swap": 480,
                                        "outfit": 160, "nearby-exit": 384,
@@ -267,6 +268,7 @@ def setup(server, name, index, sites):
     server.send(teleport, f"say ready-{index}")
     server.wait(f"ready-{index}")
     return dict(name=name, start=origin, goal=goal, stock=stock, wings=wings,
+                timeoutTicks=wings * 20 + 300 if sites else 2100,
                 logout=sites is None and name != "divert")
 
 
@@ -316,7 +318,7 @@ def run(server, client, game, cases, args):
     errors = []
     for i, name in enumerate(cases):
         print("Starting", name, flush=True)
-        trial = setup(server, name, i, cases[name])
+        trial = setup(server, name, i, cases[name], args.natural_rockets)
         trial["watchIgnition"] = args.stall_ms > 0 and args.stall_at == "ignition"
         tmp = game / "order.tmp"
         tmp.write_text(json.dumps(trial))
@@ -347,7 +349,9 @@ def run(server, client, game, cases, args):
                 if (game / f"{i}.result").exists():
                     break
                 time.sleep(.05)
-        result = wait(game / f"{i}.result", 120)
+        # A natural route can take most of a pair of wings. Keep the wall
+        # clock watchdog longer than the client limit even at reduced TPS.
+        result = wait(game / f"{i}.result", 30 + trial["timeoutTicks"] / args.tps)
         if result["reason"] == "SETUP_FAILED":
             print(name, "SETUP_FAILED", result["last"]["p"], flush=True)
             errors.append(name + ": setup")
@@ -360,6 +364,8 @@ def run(server, client, game, cases, args):
         p = result["last"]
         print(name, result["reason"], "left", result["left"], "pos", p["p"], "wings", p["wings"],
               "stock", result["stock"], "used on last leg", summary["ignitions"], flush=True)
+        if cases[name]:
+            print("Minimum loaded distance sampled ahead", result["minAhead"], flush=True)
         if summary["reason"] != result["reason"] or not summary["remote"] or summary["pauseRequested"]:
             errors.append(name + ": incorrect world type")
         if name in ("correction", "damage"):
@@ -449,11 +455,13 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--cases", nargs="+", default=checks, choices=checks + ["outfit", "nearby-exit", "correction", "damage"])
     source.add_argument("--natural", type=Path, help="Use site pairs from a 26.2 batch.jsonl")
+    parser.add_argument("--natural-rockets", type=int, help="Tier 1 rocket count for natural flights (default 16)")
     parser.add_argument("--terrain", type=Path, help="Reuse terrain from an isolated test world with the same seed")
     parser.add_argument("--rtt", type=int, default=0, help="Added round trip delay in ms (0..300)")
     parser.add_argument("--jitter", type=int, default=0, help="Vary RTT by up to +/- N ms every 250 ms")
     parser.add_argument("--seed", type=int, default=1, help="Delay schedule seed")
     parser.add_argument("--tps", type=int, default=20, help="Vanilla tick rate (10..20)")
+    parser.add_argument("--view-distance", type=int, default=12, help="Server view distance in chunks (2..12)")
     parser.add_argument("--stall-ms", type=int, default=0, help="Pause the isolated server once per flight (0..750 ms)")
     parser.add_argument("--stall-at", choices=["ignition", "air", "touch"], default="ignition")
     args = parser.parse_args()
@@ -461,6 +469,12 @@ def main():
         parser.error("The full RTT range must be between 0 and 300 ms")
     if not 10 <= args.tps <= 20:
         parser.error("TPS must be between 10 and 20")
+    if not 2 <= args.view_distance <= 12:
+        parser.error("Server view distance must be between 2 and 12")
+    if args.natural_rockets is None:
+        args.natural_rockets = 16
+    elif not args.natural or not 1 <= args.natural_rockets <= 64:
+        parser.error("--natural-rockets requires --natural and a count between 1 and 64")
     if args.terrain and not args.natural:
         parser.error("--terrain requires --natural")
     if not 0 <= args.stall_ms <= 750 or (args.stall_at != "ignition" and not args.stall_ms):
@@ -490,7 +504,8 @@ def main():
           "world", seed, "cases", len(cases), "stall", args.stall_ms, args.stall_at, flush=True)
     if args.terrain:
         copy_regions(args.terrain, root / "world", jar != VANILLA)
-    server = Server(root, port, seed, jar)
+    print("Server view distance", args.view_distance, flush=True)
+    server = Server(root, port, seed, jar, args.view_distance)
     game = root / "game"
     try:
         server.wait("Done (", 150)

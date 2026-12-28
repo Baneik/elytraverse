@@ -95,6 +95,8 @@ python tools/verify_server.py --accept-eula --rtt 150 --jitter 150 --seed 202612
 
 `-PflightSites` 仅采样，无须预先飞行。批次目录位于 `platforms/fabric/mc-26.2/build/trials/`。`--natural` 读取所有具备起终点的记录，统一使用一级烟花。缺失起点或终点的记录无法复测。为了连续测试，随机航线关闭备降退出。未按坐标站稳的样本记作 `SETUP_FAILED`，保留失败并继续下一条。拒飞、接管和备降均不计为抵达。
 
+长途采样可加 `-PflightDistance=2048`。独立服复测时可加 `--natural-rockets 64`（默认 16）并用 `--view-distance 4` 缩短服务端视距（默认 12，测试客户端设置为 7）。自然航线每 5 Tick 在滑翔速度达到水平 0.5 格/Tick 时，沿水平速度方向每 8 格采样一次已加载区块，最远 128 格。`minAhead` 是这些样本中最短的连续已加载距离，−1 表示没有样本。它只作观测，不能证明中间无障碍。
+
 同一种子重新生成时，树木等局部障碍可能改变。可选的 `--terrain` 从同种子、已关闭的测试世界复制主世界区块文件，路径限定在该模块的 `build/` 下。可以使用采样世界或某次独立服的 `world/`。未保存的区块仍由服务端生成。Paper 和 Purpur 还需要维度生成参数，脚本会一并复制 `world_gen_settings.dat`。不会复制玩家、背包或 `level.dat`。
 
 `console.log` 保留服务端位置、着地、血量、物品和离线事件。`client.log` 和 `game/logs/elytraverse/` 保留客户端日志。试飞只接收目标坐标，服务端数据仅用于准备和核对。若要保留测试证据，请保存整个批次目录。
