@@ -233,7 +233,7 @@ final class Journal {
         if (event.equals("start")) summary.put("started", true);
         boolean retain = switch (event) {
             case "target", "plan", "redirect", "resume", "continue", "invalidation", "exception",
-                    "velocityDrift", "diversion", "support", "refused", "wingSwap", "cruise",
+                    "velocityDrift", "diversion", "nearby", "support", "refused", "wingSwap", "cruise",
                     "disconnectOnDiversion", "damage" -> true;
             default -> false;
         };
@@ -446,6 +446,7 @@ final class Journal {
                             ? "diversion.flight"
                             : switch (reason) {
                                 case "SUCCESS" -> "selected.flight";
+                                case "DIVERTED" -> "diversion.flight";
                                 case "ARRIVED" -> "arrival.flight";
                                 default -> "partial.flight";
                             };

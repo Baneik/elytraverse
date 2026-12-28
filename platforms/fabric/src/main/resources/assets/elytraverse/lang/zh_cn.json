@@ -145,6 +145,7 @@
   "elytraverse.chat.auto": "预检通过，倒计时结束自动起飞 · %s 取消",
   "elytraverse.chat.launch": "%s 起飞，%s 取消",
   "elytraverse.chat.destination": "目标脚底 (%s, %s, %s) · 水平 %s 格",
+  "elytraverse.chat.nearby": "目标无法站立，改在附近备降 · %s",
   "elytraverse.chat.divert": "正在备降 · %s",
   "elytraverse.chat.record": "只记录，不操控。%s 结束记录",
   "elytraverse.chat.scan": "正在读取已加载的地形，请保持静止。%s 取消",

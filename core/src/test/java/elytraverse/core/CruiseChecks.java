@@ -1213,6 +1213,16 @@ final class CruiseChecks {
         blocks.put(new Cell(-4, 62, 0), WALL);
         blocks.put(new Cell(8, 85, 0), RISK);
         blocks.put(new Cell(8, 84, 0), WALL);
+        var near = new Vec(.5, 71, .5);
+        var neighborhood = new Terrain(input.known(), read);
+        blocks.put(new Cell(0, 71, 0), WALL);
+        var pads = Diversion.nearby(neighborhood, near, start.position());
+        require(pads.size() == 3 && pads.getFirst().center().equals(near.withY(72)),
+                "prefer the top of a buried destination");
+        var nearby = Diversion.find(glide, state, 0, start, 400, read, pads);
+        require(nearby.route() != null && nearby.route().site().equals(pads.getFirst()),
+                "verified glide to nearby support");
+        blocks.remove(new Cell(0, 71, 0));
         var find = Diversion.find(glide, state, 0, start, 400, read);
         require(
                 find.route() != null
@@ -1237,6 +1247,19 @@ final class CruiseChecks {
         require(
                 changed.command() == null && changed.status().equals("TARGET_UNKNOWN"),
                 "stale alternate");
+        blocks.clear();
+        var isolated = new Cell(2, 70, 1);
+        blocks.put(isolated, WALL);
+        blocks.put(new Cell(0, 70, 13), WALL);
+        for (var hazard : List.of(RISK, Block.UNKNOWN, WALL)) {
+            blocks.put(new Cell(1, 72, 1), hazard);
+            require(Diversion.nearby(neighborhood, near, start.position()).stream()
+                            .noneMatch(site -> site.support().equals(isolated)),
+                    "reject obstructed, dangerous or unknown landing " + hazard);
+        }
+        blocks.remove(new Cell(1, 72, 1));
+        require(Diversion.nearby(neighborhood, near, start.position()).size() == 1,
+                "exclude distant pad");
         require(
                 Diversion.find(glide, state, 2, start, 400, read).status().equals("NOT_COASTING"),
                 "hold");

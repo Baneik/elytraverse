@@ -8,13 +8,13 @@ import static java.lang.Math.*;
 import java.util.*;
 import java.util.function.Function;
 
-/** A single, fully checked unpowered alternative from a trusted glide state. */
+/** Landing sites and fully checked unpowered alternatives from a trusted glide state. */
 public final class Diversion {
     private static final int BUDGET = 64000;
     private static final Block PAD = new Block(Shape.SOLID, "alternate");
 
     public record Site(Cell support, int openSides) {
-        private Vec center() {
+        public Vec center() {
             return new Vec(support.x() + .5, support.y() + 1, support.z() + .5);
         }
 
@@ -61,6 +61,41 @@ public final class Diversion {
         return null;
     }
 
+    // Search around the requested feet position, including floors above and
+    // below it. Only expand the sphere if the inner one lacks alternatives.
+    // A candidate is a destination for planning, never authorization to fly.
+    public static List<Site> nearby(Terrain map, Vec goal, Vec from) {
+        int x = (int) floor(goal.x()), y = (int) floor(goal.y()) - 1, z = (int) floor(goal.z());
+        var sites = new ArrayList<Site>();
+        int previous = -1;
+        for (int r : new int[] {2, 4, 8, 12}) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    for (int dy = -r; dy <= r; dy++) {
+                        int d = dx * dx + dz * dz + dy * dy;
+                        if (d <= previous || d > r * r) continue;
+                        var site = column(map, x + dx, y + dy, z + dz, y + dy);
+                        if (site != null && clearApproach(map, site.support)) sites.add(site);
+                    }
+                }
+            }
+            if (sites.size() >= 3) break;
+            previous = r * r;
+        }
+        sites.sort(Comparator.comparingDouble((Site site) -> Guidance.dist(site.center(), goal))
+                .thenComparingDouble(site -> Guidance.dist(site.center(), from)));
+        return sites.stream().limit(3).toList();
+    }
+
+    // A replacement pad must also have room around the standing player.
+    private static boolean clearApproach(Terrain map, Cell pad) {
+        for (int x = pad.x() - 1; x <= pad.x() + 1; x++)
+            for (int z = pad.z() - 1; z <= pad.z() + 1; z++)
+                for (int y = pad.y() + 1; y <= pad.y() + 2; y++)
+                    if (map.at(x, y, z).shape() != Shape.AIR) return false;
+        return true;
+    }
+
     private static List<Site> sites(Scenario original, Start start, Terrain map) {
         var p = start.position();
         var brake = p.add(start.velocity().withY(0).scale(Cruise.BRAKING_TICKS));
@@ -97,6 +132,11 @@ public final class Diversion {
             Start actual,
             int durability,
             Function<Cell, Block> read) {
+        return find(original, frame, holdUntil, actual, durability, read, List.of());
+    }
+
+    public static Search find(Scenario original, Replay.Frame frame, int holdUntil, Start actual,
+            int durability, Function<Cell, Block> read, List<Site> preferred) {
         if (frame.mode() != Mode.GLIDE
                 || actual.mode() != Mode.GLIDE
                 || frame.pending()
@@ -105,7 +145,8 @@ public final class Diversion {
                 || frame.tick() < holdUntil) return new Search("NOT_COASTING", 0, 0, 0, null);
         int ticks = remaining(original, frame, durability);
         if (ticks < original.glideTicks() + 22) return new Search("NO_RESERVE", 0, 0, 0, null);
-        var sites = sites(original, actual, new Terrain(original.known(), read));
+        var sites = preferred.isEmpty()
+                ? sites(original, actual, new Terrain(original.known(), read)) : preferred;
         if (sites.isEmpty()) return new Search("NO_SITE", 0, 0, 0, null);
         int work = 0, tried = 0;
         for (var site : sites) {

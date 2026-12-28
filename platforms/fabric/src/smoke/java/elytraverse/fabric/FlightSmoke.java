@@ -87,7 +87,12 @@ public final class FlightSmoke implements FabricClientGameTest {
                 ridge(ctx, world, new Ridge(72, 16, 60, 81, 196, 200, 1, 1));
                 return;
             }
-            if (recovery) blockedAfterLaunch(ctx, world);
+            if (recovery) {
+                nearby(ctx, world, 384, 200, 245);
+                nearby(ctx, world, 144, 145, 245);
+                nearby(ctx, world, 64, 200, 200);
+                blockedAfterLaunch(ctx, world);
+            }
             if (!uiOnly && !recovery) {
                 passage(ctx, world);
                 ridge(ctx, world, new Ridge(72, 16, 60, 81, 196, 200, 1, 1));
@@ -254,14 +259,16 @@ public final class FlightSmoke implements FabricClientGameTest {
                     ctx.getInput().holdKey(InputConstants.KEY_A);
                     world.getServer()
                             .runOnServer(
-                                    s ->
-                                            s.overworld()
-                                                    .setBlockAndUpdate(
-                                                            new BlockPos(0, 219, distance),
-                                                            Blocks.AIR.defaultBlockState()));
+                                    s -> {
+                                        // Remove the entire landing area, leaving no nearby substitute.
+                                        for (int x = -3; x <= 3; x++)
+                                            for (int z = -3; z <= 3; z++)
+                                                s.overworld().setBlockAndUpdate(new BlockPos(x, 219, distance + z),
+                                                        Blocks.AIR.defaultBlockState());
+                                    });
                     ctx.waitFor(mc -> Elytraverse.lastResult != null, 500);
                     require(ctx, "DIVERTED");
-                    checkTrigger(ctx, "TARGET_SUPPORT", true);
+                    checkTrigger(ctx, true, "TARGET_SUPPORT");
                     ctx.getInput().releaseKey(InputConstants.KEY_A);
                     ctx.runOnClient(
                             mc -> {
@@ -409,17 +416,97 @@ public final class FlightSmoke implements FabricClientGameTest {
         }
     }
 
-    private static void checkTrigger(ClientGameTestContext ctx, String reason, boolean hold) {
+    private static void checkTrigger(ClientGameTestContext ctx, boolean hold, String... reasons) {
         var file = ctx.computeOnClient(mc -> Elytraverse.lastDirectory.resolve("events.jsonl"));
         try {
             var text = Files.readString(file);
-            if (!text.contains("\"trigger\":\"" + reason + "\"")
+            if (java.util.Arrays.stream(reasons).noneMatch(reason ->
+                    text.contains("\"trigger\":\"" + reason + "\""))
                     || !text.contains("\"status\":\"VERIFIED\"")
                     || hold && !text.contains("\"status\":\"COAST_WAIT\""))
-                throw new AssertionError("missing recovery " + reason);
+                throw new AssertionError("missing recovery " + List.of(reasons));
         } catch (java.io.IOException e) {
             throw new AssertionError(e);
         }
+    }
+
+    private static void nearby(ClientGameTestContext ctx, TestSingleplayerContext world,
+            int distance, int start, int y) {
+        boolean remote = distance > 240;
+        boolean changed = !remote && y > start;
+        int x = changed ? -80 : -40;
+        world.getServer().runOnServer(server -> {
+            var p = server.getPlayerList().getPlayers().getFirst();
+            p.setGameMode(GameType.SURVIVAL);
+            var stone = Blocks.STONE.defaultBlockState();
+            for (int dx = -5; dx <= 5; dx++)
+                for (int dz = -5; dz <= 5; dz++) {
+                    server.overworld().setBlock(new BlockPos(x + dx, start - 1, dz), stone, 2);
+                    server.overworld().setBlock(new BlockPos(x + dx, y - 1, distance + dz), stone, 2);
+                }
+            if (!changed) server.overworld().setBlock(new BlockPos(x, remote ? y + 1 : y, distance), stone, 2);
+            p.teleportTo(x + .5, start, .5);
+            p.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.ELYTRA));
+            var rockets = new ItemStack(Items.FIREWORK_ROCKET, 8);
+            rockets.set(DataComponents.FIREWORKS, new Fireworks(1, List.of()));
+            p.setItemSlot(EquipmentSlot.MAINHAND, rockets);
+        });
+        world.getConnection().waitForClientboundPackets();
+        ctx.waitFor(mc -> mc.player.onGround() && mc.player.getY() == start
+                && (remote || mc.level.getBlockState(new BlockPos(x, y - 1, distance)).is(Blocks.STONE)), 300);
+        ctx.waitTicks(20);
+        var first = ctx.computeOnClient(mc -> {
+            if (Game.loaded(mc.level.getChunkSource(), new net.minecraft.world.level.ChunkPos(x >> 4, distance >> 4))
+                    == remote) throw new AssertionError("wrong initial visibility");
+            Settings.INSTANCE.cap = 6;
+            Elytraverse.depart(mc, new Place("Obstructed", x, y, distance, 0, null));
+            return Elytraverse.lastDirectory;
+        });
+        if (changed) {
+            ctx.waitFor(mc -> Elytraverse.lastResult != null || mc.player.getZ() > 5, 160);
+            world.getServer().runOnServer(server -> server.overworld().setBlockAndUpdate(
+                    new BlockPos(x, y + 1, distance), Blocks.STONE.defaultBlockState()));
+        }
+        ctx.waitFor(mc -> Elytraverse.lastResult != null, 850);
+        require(ctx, "DIVERTED");
+        var dir = ctx.computeOnClient(mc -> Elytraverse.lastDirectory);
+        var file = dir.resolve("diversion.flight");
+        ctx.waitFor(mc -> Files.exists(file) && mc.isPaused(), 80);
+        try {
+            String text = Files.readString(file);
+            var leg = Scenario.parse(text);
+            var end = CruiseAudit.check(text, 1);
+            int used = end.requested();
+            if (changed && used == 0) throw new AssertionError("expected further climb after redirect");
+            if (remote || changed) {
+                var previous = Files.readString(first.resolve("partial.flight"));
+                var prefix = CruiseAudit.check(previous, 1);
+                if (prefix.result() != Replay.Result.RUNNING
+                        || Guidance.dist(prefix.position(), leg.start().position()) > Guidance.EPS
+                        || Guidance.dist(prefix.velocity(), leg.start().velocity()) > Guidance.NOISE
+                        || leg.limits().rockets() != 6 - prefix.requested()
+                        || leg.limits().ticks() > Scenario.parse(previous).limits().ticks() - prefix.tick())
+                    throw new AssertionError("lost state or budget");
+                used += prefix.requested();
+            }
+            double error = Guidance.dist(new Vec(x + .5, y, distance + .5), end.position());
+            if (error > 2.17 || end.result() != Replay.Result.SUCCESS || used > 6
+                    || !Files.readString(dir.resolve("events.jsonl")).contains("\"nearby\""))
+                throw new AssertionError("incorrect nearby diversion " + end);
+            int remaining = 8 - used;
+            ctx.runOnClient(mc -> {
+                if (mc.player.getHealth() < 20 || !mc.player.onGround()
+                        || mc.player.getMainHandItem().getCount() != remaining
+                        || Guidance.dist(end.position(), Controls.position(mc.player)) > Guidance.EPS)
+                    throw new AssertionError("unconfirmed landing");
+                mc.gui.setScreen(null);
+            });
+            System.out.println("NEARBY VERIFIED distance=" + distance + " error=" + error + " rockets=" + used
+                    + " finalLeg=" + end.requested() + " from=" + leg.start().position());
+        } catch (java.io.IOException ex) {
+            throw new AssertionError(ex);
+        }
+        ctx.waitTicks(6);
     }
 
     // An open tunnel passes the original launch trials. Close it only after
@@ -461,7 +548,7 @@ public final class FlightSmoke implements FabricClientGameTest {
         });
         ctx.waitFor(mc -> Elytraverse.lastResult != null, 400);
         require(ctx, "DIVERTED");
-        checkTrigger(ctx, "ROCKET_RESERVE", false);
+        checkTrigger(ctx, false, "ROCKET_RESERVE", "ROUTE_RESERVE");
         ctx.runOnClient(mc -> {
             if (mc.player.getMainHandItem().getCount() != 1 || mc.player.getHealth() < 20)
                 throw new AssertionError("lost final rocket or health");
@@ -500,7 +587,7 @@ public final class FlightSmoke implements FabricClientGameTest {
                 .setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY));
         ctx.waitFor(mc -> Elytraverse.lastResult != null, 500);
         require(ctx, result);
-        if (result.equals("DIVERTED")) checkTrigger(ctx, "WING_RESERVE", false);
+        if (result.equals("DIVERTED")) checkTrigger(ctx, false, "WING_RESERVE");
         ctx.runOnClient(mc -> {
             if (Controls.wings(mc.player) < 3 || mc.player.getHealth() < 20
                     || mc.player.getMainHandItem().getCount() != 11)

@@ -50,6 +50,7 @@ final class Session {
     private FlightPolicy policy;
     private Cruise cruise;
     private Diversion.Route diversion;
+    private boolean nearby;
     private int divertedAt, nextReserveCheck;
     private Map<Terrain.Cell, Terrain.Block> observed = new LinkedHashMap<>();
     private Map<Terrain.Column, Integer> heights = new LinkedHashMap<>();
@@ -113,7 +114,7 @@ final class Session {
     }
 
     boolean diverting() {
-        return diversion != null;
+        return diversion != null || nearby;
     }
 
     boolean standing() {
@@ -203,7 +204,17 @@ final class Session {
         prepare(result);
     }
 
+    private static boolean invalidPad(String reason) {
+        return reason.equals("TARGET_SUPPORT") || reason.equals("TARGET_CLEARANCE");
+    }
+
+    // Only a known bad pad warrants a different destination. Preserve strict
+    // previews and the original route when a proposed manual redirect fails.
     private void prepare(Preflight probe) {
+        if (automatic() && !flying() && !nearby && invalidPad(probe.status())) {
+            var map = new Terrain(survey.bounds, c -> probe.cells().computeIfAbsent(c, survey::read));
+            if (tryNearby(probe.status(), map)) return;
+        }
         task = probe.task();
         var d = probe.decision();
         seen = d.targetKnown();
@@ -244,7 +255,7 @@ final class Session {
         prepared = probe;
         preview = new FlightPolicy.Path(List.of(), d.preview());
         estimateCount = estimate.rockets();
-        if (automatic() && !log.detailed) return;
+        if (nearby || automatic() && !log.detailed) return;
         String budget = tr("chat.estimate", estimateCount, rocketLimit(survey.count));
         if (survey.cycleFloor != null) budget = tr("chat.endurance") + " · " + budget;
         if (spent == 0 && inventoryCount > survey.count && (supply == null || !supply.reusable))
@@ -363,7 +374,12 @@ final class Session {
                     preview = new FlightPolicy.Path(List.of(), List.of());
                     return hold.command();
                 }
-            } else if (recover && divert(d.status())) return update();
+            } else if (recover) {
+                if (!nearby && invalidPad(d.status()) && tryNearby(d.status(),
+                        new Terrain(task.known(), c -> observed.computeIfAbsent(c, survey::read))))
+                    return update();
+                if (divert(d.status())) return update();
+            }
             stop("PREFIX_" + d.status());
             return null;
         }
@@ -412,7 +428,57 @@ final class Session {
         return proof.path() == null;
     }
 
+    // A replacement gets one attempt per destination. The original budget,
+    // clock and measured glide state carry over exactly as on a manual redirect.
+    private boolean tryNearby(String reason, Terrain map) {
+        boolean moving = flying();
+        int left = moving ? task.limits().ticks() - current().tick() : Survey.MAX_TICKS;
+        int life = moving ? availableLife() : durability(true);
+        if (life < 4 || left < 24) return false;
+        var original = survey.target;
+        var sites = Diversion.nearby(map, original.center(), position(player));
+        if (sites.isEmpty()) return false;
+        int count = survey.count - (moving ? current().requested() : 0);
+        if (moving && (count == 0 || !supply.reconcile(player.getInventory())))
+            return divert(reason, sites);
+        String suffix = moving ? supply.levels() : levels;
+        if (count != suffix.length()) return false;
+        int work = 0;
+        for (var site : sites) {
+            var goal = new Target(original.surface(), site.center(), .16, 0);
+            if (goal.center().y() > GameData.top(world) - 1) continue;
+            if (!moving && !airborne && !goal.outside(position(player))
+                    && FlightMonitor.atLandingHeight(player.getY(), goal.center().y())) {
+                stop("ALREADY_HERE");
+                return true;
+            }
+            var proposal = view(goal, count, moving || airborne, true);
+            var trial = probe(proposal, left, suffix);
+            work += trial.decision().work();
+            if (trial.status().equals("PREFIX") && trial.decision().targetKnown()) {
+                if (moving) resume(point, proposal, trial, suffix, true);
+                else {
+                    survey = proposal;
+                    nearby = true;
+                    prepare(trial);
+                }
+                if (active != this) return true;
+                log.event("nearby", "trigger", reason, "requested", original.center(),
+                        "selected", goal.center(), "work", work);
+                notifyPlayer(mc, tr("chat.nearby", destination()));
+                return true;
+            }
+            // Never multiply an expensive corridor search by the number of pads.
+            if (work >= 1800) break;
+        }
+        return false;
+    }
+
     private boolean divert(String reason) {
+        return divert(reason, List.of());
+    }
+
+    private boolean divert(String reason, List<Diversion.Site> preferred) {
         int tick = current().tick();
         long start = System.nanoTime();
         var search =
@@ -422,7 +488,7 @@ final class Session {
                         cruise.ignitionHoldUntil(),
                         glideState(),
                         availableLife(),
-                        cell -> observed.computeIfAbsent(cell, survey::read));
+                        cell -> observed.computeIfAbsent(cell, survey::read), preferred);
         var route = search.route();
         totalWork += search.work();
         log.event(
@@ -631,7 +697,6 @@ final class Session {
             notifyPlayer(mc, tr("chat.reroute_wings"));
             return;
         }
-        int total = spent + current().requested();
         int remaining = survey.count - current().requested();
         String suffix = supply == null ? "" : supply.levels();
         if (remaining != suffix.length() || remaining > 0 && !supply.reconcile(player.getInventory())) {
@@ -662,6 +727,11 @@ final class Session {
             notifyPlayer(mc, tr("chat.reroute_failed", explain("PLAN_" + probe.status())));
             return;
         }
+        resume(next, proposal, probe, suffix, false);
+        notice(tr("chat.rerouted", point.name()));
+    }
+
+    private void resume(Place next, Survey proposal, Preflight probe, String suffix, boolean alternate) {
         // Redirects share the authorization and the last automatic selection.
         var previous = log;
         log = new Journal("plan", world.dimension().toString(), before, previous.detailed);
@@ -670,7 +740,8 @@ final class Session {
         previous.event("continue", "next", log.name);
         previous.end("REDIRECTED", phase(), task, false);
         log.event("resume", "previous", previous.name);
-        spent = total;
+        spent += current().requested();
+        nearby = alternate;
         levels = suffix;
         point = next;
         survey = proposal;
@@ -679,12 +750,11 @@ final class Session {
         policy = null;
         nextReserveCheck = 0;
         totalWork = 0;
-        targetEvent(proposal.target, remaining, true);
+        targetEvent(proposal.target, suffix.length(), true);
         prepare(probe);
         cruise = launch();
         launchTick = player.tickCount;
         log.event("start", "actual", before, "allowDiversion", true);
-        notice(tr("chat.rerouted", point.name()));
     }
 
     private boolean stationary() {
@@ -995,12 +1065,12 @@ final class Session {
         if (camera != null && actual.gliding()) camera.gliding(mc);
         if (standing()) releaseCamera(true);
         if (frame.result() == Replay.Result.SUCCESS && stable >= 20) {
-            stop(diversion == null ? "SUCCESS" : "DIVERTED");
+            stop(diverting() ? "DIVERTED" : "SUCCESS");
             return;
         }
         // Only a verified sample at the requested destination may release a held direction.
         // Keep the independent 20-tick settlement criterion for unattended flights.
-        if (diversion == null
+        if (!diverting()
                 && standing()
                 && (actual.forward() != actual.back() || actual.left() != actual.right())) {
             stop("ARRIVED");
@@ -1043,7 +1113,7 @@ final class Session {
     }
 
     String stage() {
-        if (diversion != null) return tr("stage.divert");
+        if (diverting()) return tr("stage.divert");
         if (cruise != null && current().mode() == Mode.GLIDE && cruise.phase() != null)
             return switch (cruise.phase()) {
                 case CLIMB -> tr("stage.climb");
@@ -1191,7 +1261,7 @@ final class Session {
         boolean emergency = emergency(reason);
         boolean pause = emergency && local(mc);
         // Only the verified settlement path in after() can authorize a remote exit.
-        boolean logout = reason.equals("DIVERTED") && diversion != null && stable >= 20
+        boolean logout = reason.equals("DIVERTED") && diverting() && stable >= 20
                 && valid() && remote(mc) && Settings.INSTANCE.disconnectOnDiversion
                 && player.onGround() && !player.isFallFlying() && velocity(player).horizontal() < .1;
         if (logout) log.event("disconnectOnDiversion", "stable", stable);
