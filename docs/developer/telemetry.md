@@ -1,0 +1,76 @@
+# 飞行记录与排查
+
+[手册](../user/guide.md) · [构建与验证](build.md)
+
+## 判断一次失败
+
+滚动任务的 `PLAN_` 表示预检时拒绝，`PREFIX_` 表示执行时某一拍未获放行。后缀说明检查失败的位置。尚未加载的远方终点可以保留，抵达前还要检查。
+
+| 后缀 | 结论与处理 |
+| --- | --- |
+| `START_*`、`JUMP_BLOCKED`、`JUMP_DANGER` | 起点支撑、站立空间或原地起跳第一拍有问题。碰顶时可移到上方开阔处再试 |
+| `DEPARTURE_SEARCH`、`DEPARTURE_BUDGET` | 能起跳，但已试方向均未通过离场检查或搜索预算用尽。可自行换位置。不能据此判定物理不可达 |
+| `ESTIMATE_SPENT`、`ESTIMATE_TIME`、`ESTIMATE_ROUTE` | 起飞段通过。空旷估算中用完了授权烟花、超过耐久或时间限制，或未完成接近。检查资源与距离 |
+| `UNKNOWN`、`TARGET_UNKNOWN` | 航段或目标观测不完整。未知不等于有障碍 |
+| `TARGET_SUPPORT`、`TARGET_CLEARANCE` | 目标脚底下方缺少可接受的支撑，或站立空间不符合要求。检查坐标、高度与方块类型 |
+| `ROUTE_SEARCH`、`ROUTE_BUDGET` | 已在飞行中，候选航段均未通过或本轮计算预算用尽 |
+| `ROUTE_RESERVE` | 预计滑翔前方无法接续，尝试提前备降。记录在 `diversion.trigger` 中 |
+| `ROCKET_RESERVE` | 最后一次点火后预计仍会受阻，已保留这次额度。检查备降结果或准备手动操纵 |
+| `APPROACH_*`、`SLIDE` | 已选降落段未通过复核或接地速度仍高于允许值 |
+
+失败的 `plan` 或 `decision` 中，`evidence` 可记录检查结果、预测 Tick、相关方块和尝试次数。搜索失败和预算耗尽保留首条被拒分支的信息。所有候选均失败且至少一条经过未知区域时，`UNKNOWN` 记录首次遇到未知区域的位置。末行 `end.pauseRequested` 只表示发起了暂停请求，无法保证在碰撞前停住，暂停不计为到达。
+
+- 静态模式仍受 320 格水平距离、600 万格快照、100 万非空格限制。`INVALID UNLOADED_CHUNK`、`BLOCK_CHANGED`、`CHUNK_CHANGED` 表示静态快照不完整或失效。
+- `POSITION_DRIFT`、`VELOCITY_DRIFT` 等表示观测与模型不一致。当前逐拍位置误差阈值为 0.002 格，着陆前速度误差阈值为 0.01 格/Tick。偏差超限、受伤、意外碰撞或玩家状态改变时停止。大幅偏差发生后不会擅自恢复自动操纵。
+
+## 日志与复核
+
+默认在游戏实例的 `logs/elytraverse/<UTC 时间>-<随机后缀>/` 下保存。异步按行写入，不自动上传或清理。**日志含精确坐标、运动输入和局部地形，分享前请检查。** 录制模式不采集地形。
+
+结束时悬停聊天栏的「日志」可查看相对路径，点击可复制。汇总表中的 `selection` 区分本地地点、地图和手动预览，`delay_ticks` 是设定等待时间，`auto_limit` 标记自动额度，`switched_slot` 是实际切换到的快捷栏编号（1 至 9），`restored_slot` 表示是否恢复。日志中的槽位索引从 0 开始。
+
+`target.rocketLevels` 按使用顺序列出本段获准使用的每枚烟花等级，例如 `1133` 表示两枚一级、两枚三级。每次 `ignite` 记录来源槽 `source`、等级 `level`、本次使用前的该组数量 `count` 和剩余额度 `remaining`。拨动滚轮换槽不会改变该顺序。
+
+改道成功时分段保存。旧段以 `REDIRECTED` 结束，含 `partial.flight` 和 `continue.next`。新段从实测滑翔状态开始，含 `resume.previous`。汇总表的 `previous` 和 `next` 可串联目录。每段的 `requests` 只计本段，`prior_requests` 是之前各段的累计请求数，`airborne` 标记选点时的滑翔状态。按整趟计数时只统计链尾的结果。拒绝改道不会生成新航段，`redirect_status` 记录最近一次对新目标的预检结论。
+
+| 文件 | 产生时机及用途 |
+| --- | --- |
+| `events.jsonl` | 开始即记录。每行一个 JSON 对象，`ns` 为相对本次开始的纳秒数。先看末行 `end.phase` 和 `end.reason` |
+| `departure.view` | 滚动预览时查询到的地形，含拒飞样本。未读取的格子一律未知 |
+| `observed.txt` | 确认后增量保存的逐拍地形观测，包含新可见的格子和变化 |
+| `arrival.flight` | 到达后直接步行（`ARRIVED`）的实际操纵记录。滚动任务用 `CruiseAudit` 核对至交还移动时，可能仍显示 `RUNNING` |
+| `partial.flight` | 改道时原航段的执行前缀，或滚动试飞有操纵记录但未成功时的执行前缀 |
+| `diversion.flight`、`diversion-observed.txt` | 备降操作和增量观测，局部 Tick 从 0 重新计数。原目标航段另存为 `partial.flight`。备降中断也保留已执行部分 |
+| `input.task` | 静态模式。快照采集完毕后生成。含保守化的地形、站立初态、目标与资源限制，烟花等级另见 `target.level` |
+| `preview.flight` | 静态模式。得到策略后生成，供离线检查预览分支 |
+| `selected.flight` | 成功后保存本次选择的操纵与推断推力时序，可在模型中重放。原始实测以 `events.jsonl` 为准 |
+
+滚动模式的 `plan` 记录预检、起飞时的目标可见性和估算。`decision` 记录逐拍同步决策代价、查询格数和剩余水平距离，`visibility` 记录目标可见性变化。静态模式的 `scan` 和 `plan` 分别记录主线程分片采集和后台求解。时间不含日志写入等全部开销。每个 `tick` 保留 `before`、`command`、`actual`、`forecast`、位置误差、稳定计数和异常。位置为脚底坐标，速度单位为格/Tick，朝向单位为度。单独的 `contact` 记录接地速度估算，`invalidation` 记录失效位置或区块。
+
+`wingSwap` 记录备用槽、换翼前后耐久和交换结果。`reserve` 记录剩余时间和原目标滑翔复核，`coast` 记录故障后的过渡动作检查。`start.allowDiversion` 记录是否允许备降，`diversion` 记录触发原因、候选数、尝试次数、耗时和备降点。切换时同一个全局 Tick 可以有两条决策，先拒绝原航段，随后验证备降首拍。汇总表中的 `final_distance` 始终相对原目标，`diversion_distance` 相对备降点。复核备降时使用 `CruiseAudit` 加 `diversion.flight`，无动力段的等级参数可填 1。请使用与记录相同版本的模组复核决策。
+
+`launchWait` 记录起飞前首次等待客户端补算结束，`decision.reusedProbe` 表示直接采用预检决策。滚动导航仍按正常的 1、2 Tick 延迟预检。实际推力晚到时，若观测速度与同一动作的无推力结果相差小于 0.000001 格/Tick，保留原点火请求并记录 `lateThrust`。等待中禁止重复点火，每拍从新的滑翔状态复核完整推进窗口。请求后第 10 Tick 仍无推力则停止，报告 `PREFIX_THRUST_TIMEOUT`。碰撞、位置或速度检查仍可能更早中止。
+
+遇到 `VELOCITY_DRIFT` 时，`velocityDrift` 记录实测速度减去预测速度的差值和该拍结束时与玩家重叠、可能推挤玩家的实体类型及位置。汇总列 `velocity_error` 是差值的长度，`pushable_types` 和 `pushable_count` 分别列出类型和数量。数量为 0 表示采样时未发现，空白表示没有这项记录。重叠只是诊断线索，自动飞行仍会中止。
+
+`physics` 对比同一观测在有、无推力两种假设下的残差。推力时长、`forecast.boostLeft` 和确认时刻都属于模型推断或假设，不能当作服务端直接观测。模型按请求后 1 Tick 确认。`begin.assumedThrustDelay` 是预览基准，`target.thrustDelays` 列出当前模式检查的延迟。回放文件按实际选中的推力起点写入 `boost`。汇总列 `inferred_thrust_delays` 按请求顺序给出首次观测到 `BOOST` 的延迟，没有观测到则记为 `?`。旧版在第 3 Tick 报 `VELOCITY_DRIFT` 时也可用该列核对。
+
+`ARRIVED` 表示正常到达后直接步行，与中途接管和异常中止分开记录。它不计入连续 20 Tick 站稳的 `SUCCESS`，备降仍须完整站稳。
+
+用 Python 3 标准库汇总目录或单次记录。保留未起飞、取消和异常结束的行，缺少结束事件标为 `INCOMPLETE`，无效 JSON 行标为 `TRUNCATED`。比较达成率时分别统计全部目标、通过规划、开始试飞、原目标站稳，单独报告接管。
+
+```sh
+python tools/analysis/summarize.py "<游戏目录>/logs/elytraverse" > runs.csv
+python tools/analysis/motion.py "<游戏目录>/logs/elytraverse" > motion.csv
+```
+
+在 JDK 25 下可直接使用录制时同版本的发布 JAR 离线复核，无需启动游戏。以下前两条复核滚动任务的预检和逐拍决策。滚动任务从文件内的 `# rocket-levels` 读取等级顺序。末尾参数为旧格式的备用烟花等级，按 `target.level` 填写，无动力段填 1。第三条复核静态规划，最后一条按固定动作生成 CSV。滚动记录只覆盖当时查询过的格子，使用 `CruiseAudit` 才会对其他格子默认按未知处理。
+
+前瞻扫描按查询时刻保存在 `# heights` 注释中。每行依次为时刻和多组 X、Z、地表上方第一格 Y，未加载列的 Y 记为 `-2147483648`。它们与三维方块记录分开。复核时使用原始文件，避免丢失注释。`decision.columns` 为本次查询的列数，`ridgeY` 为越过山脊的高度建议，`ceilingY` 为顶板下建议的脚底高度上限，`climbY` 为附近坡面给出的提前爬升参考高度，`via` 为临时绕行点，只有其水平坐标参与引导。`corridorAim` 为当前三维通道引导点，紧急避障或制动可以偏离这个方向。
+
+```sh
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.0+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.0+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.0+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.0+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
+```

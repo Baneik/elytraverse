@@ -1,0 +1,38 @@
+<p align="center">
+  <img src="assets/flight.png" width="100%" alt="Elytraverse, a flight across a mountain lake toward a lit cabin">
+</p>
+
+<h1 align="center">Elytraverse</h1>
+
+<p align="center">
+  <strong>Pick a landing spot. Let your Elytra take you home.</strong><br>
+  Minecraft Java 26.2　·　Fabric　·　Single-player
+</p>
+
+<p align="center">
+  <a href="README.md">简体中文</a>　·　
+  <a href="docs/developer/build.md">Build from source</a>　·　
+  <a href="research/README.md">Research (中文)</a>
+</p>
+
+Take off from the mouth of a cave, clear the ridge and land back at your base. Elytraverse steers, times your rockets and slows down for landing. You can look around freely or pick a new destination mid-flight.
+
+### First flight
+
+Install [Fabric](https://fabricmc.net/use/installer/) for Minecraft Java 26.2. Put the [Elytraverse JAR](docs/developer/build.md) and [Fabric API](https://modrinth.com/mod/fabric-api) for 26.2 in your instance’s `mods` folder. Equip an Elytra and pack plain rockets without explosion effects. Most in-game labels are currently in Chinese.
+
+| | Default controls |
+| --- | --- |
+| **Save a destination** | Press <kbd>G</kbd> → 地点 → 新增 to save your position or enter coordinates. Y is the height of your feet. |
+| **Fly or reroute** | Hold <kbd>&#96;</kbd> below Esc, scroll to a destination, then release. Tap for a searchable list. |
+| **Take control** | Double-tap <kbd>Left Ctrl</kbd>. Press <kbd>Esc</kbd> while holding the selector to cancel just the selection. |
+
+Try a wide, visible landing spot first. Flights consume rockets and wing durability. A blocked route can end in a diversion or a request to pause midair. **Stay nearby and be ready to take over.** Only single-player worlds closed to LAN are supported.
+
+### Beyond the horizon
+
+A saved destination can be outside render distance. The planner predicts short sections of your flight using your current momentum and the terrain that has loaded so far. It checks the landing surface once the destination comes into view.
+
+Set a rocket budget or use long-range gliding in the Overworld. Rockets can stay in your backpack, and a spare Elytra can take over when your wings wear out. Already airborne? Wait for unpowered flight to settle and choose a destination as usual.
+
+[Contributing](CONTRIBUTING.md) · [License · GPL-3.0-only](LICENSE)

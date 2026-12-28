@@ -1,0 +1,7 @@
+sample,allowed,cases,departed,arrivals_old,arrivals_new,diverted_old,diverted_new,interrupt_old,interrupt_new,spent_interrupt_old,spent_interrupt_new,lost_arrivals
+low-96,2,648,436,354,358,54,64,28,14,16,7,0
+low-96-additional,2,864,570,474,482,46,46,50,42,37,30,0
+low-96-holdout,2,864,550,447,451,56,69,47,30,39,19,0
+low-loaded,2,648,406,395,395,9,9,2,2,2,2,0
+eight-96,8,648,436,373,383,36,41,27,12,2,2,0
+eight-144,8,648,428,417,418,7,6,4,4,2,1,0
