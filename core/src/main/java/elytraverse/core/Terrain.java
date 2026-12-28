@@ -27,7 +27,7 @@ public final class Terrain {
             }
         }
 
-        boolean contains(Cell p) {
+        public boolean contains(Cell p) {
             return contains(p.x, p.y, p.z);
         }
 
@@ -35,7 +35,7 @@ public final class Terrain {
             return min.x <= x && x <= max.x && min.y <= y && y <= max.y && min.z <= z && z <= max.z;
         }
 
-        double volume() {
+        public double volume() {
             return (max.x - min.x + 1.0) * (max.y - min.y + 1.0) * (max.z - min.z + 1.0);
         }
     }
@@ -56,7 +56,7 @@ public final class Terrain {
                 throw new IllegalArgumentException("invalid collision box");
         }
 
-        String encode() {
+        public String encode() {
             return x0 + "," + y0 + "," + z0 + "," + x1 + "," + y1 + "," + z1;
         }
 
@@ -85,7 +85,7 @@ public final class Terrain {
             }
         }
 
-        String encode() {
+        public String encode() {
             StringBuilder b = new StringBuilder(shape.name());
             for (var part : parts) b.append('/').append(part.encode());
             if (!surface.isEmpty()) b.append(':').append(surface);
@@ -116,8 +116,8 @@ public final class Terrain {
     private final Box known;
     private final java.util.function.Function<Cell, Block> source;
     // Optional first free Y above the surface. Never used by the collision model.
-    static final int UNKNOWN_HEIGHT = Integer.MIN_VALUE;
-    record Column(int x, int z) {}
+    public static final int UNKNOWN_HEIGHT = Integer.MIN_VALUE;
+    public record Column(int x, int z) {}
     final IntBinaryOperator heights;
     private final Map<Cell, Block> blocks = new HashMap<>();
     private final long[] occupancy;
@@ -135,11 +135,11 @@ public final class Terrain {
 
     // A live reader is valid only for the duration of one synchronous decision.
     // It must return UNKNOWN outside currently available chunks.
-    Terrain(Box known, java.util.function.Function<Cell, Block> source) {
+    public Terrain(Box known, java.util.function.Function<Cell, Block> source) {
         this(known, source, null);
     }
 
-    Terrain(Box known, java.util.function.Function<Cell, Block> source, IntBinaryOperator heights) {
+    public Terrain(Box known, java.util.function.Function<Cell, Block> source, IntBinaryOperator heights) {
         this(known, false, java.util.Objects.requireNonNull(source), heights);
     }
 
@@ -234,7 +234,7 @@ public final class Terrain {
 
     // Only the first surface under the requested column qualifies. A
     // fractional extension (e.g. a fence) can also enter the feet cell.
-    Scenario.Target resolve(Scenario.Target target) {
+    public Scenario.Target resolve(Scenario.Target target) {
         if (target.drop() == 0) return target;
         var g = target.center();
         int x = floor(g.x()), z = floor(g.z());

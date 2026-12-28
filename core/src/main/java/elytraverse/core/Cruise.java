@@ -129,7 +129,7 @@ public final class Cruise {
         this(task, terrain, levels, null);
     }
 
-    Cruise(Scenario task, Terrain terrain, String levels, Integer floor) {
+    public Cruise(Scenario task, Terrain terrain, String levels, Integer floor) {
         this(task, terrain, levels, min(task.gear().rockets(), task.limits().rockets()), floor);
     }
 
@@ -178,7 +178,7 @@ public final class Cruise {
         predicting = true;
     }
 
-    Endurance.Phase phase() {
+    public Endurance.Phase phase() {
         return endurance == null ? null : endurance.phase();
     }
 
@@ -201,23 +201,23 @@ public final class Cruise {
         return ignitionHoldUntil;
     }
 
-    int lateTicks() {
+    public int lateTicks() {
         return lateTicks;
     }
 
-    Double ridgeY() {
+    public Double ridgeY() {
         return Double.isFinite(ridge.height()) ? ridge.height() : null;
     }
 
-    Double ceilingY() {
+    public Double ceilingY() {
         return Double.isFinite(ceiling) ? ceiling : null;
     }
 
-    Double climbY() {
+    public Double climbY() {
         return Double.isFinite(ridge.climbY()) ? ridge.climbY() : null;
     }
 
-    Vec via() {
+    public Vec via() {
         return ridge.via();
     }
 
@@ -228,12 +228,12 @@ public final class Cruise {
                 && corridor.active(p);
     }
 
-    Vec corridorAim() {
+    public Vec corridorAim() {
         return following(frame.position(), task.target().distance(frame.position()))
                 ? corridor.aim(frame.position(), frame.velocity()) : null;
     }
 
-    boolean hasLandingWithin(int ticks) {
+    public boolean hasLandingWithin(int ticks) {
         return !arrival.isEmpty() && arrivalTick + arrival.size() - frame.tick() <= ticks;
     }
 
@@ -841,14 +841,14 @@ public final class Cruise {
                 new Evidence(block.shape().name(), frame.tick(), new Terrain.Cell(x, y, z), 0));
     }
 
-    boolean awaitingCoast() {
+    public boolean awaitingCoast() {
         return frame.awaitingThrust() || frame.boostLeft() > 0 || frame.tick() < ignitionHoldUntil;
     }
 
     // After losing a goal, bridge only the outstanding rocket window. A
     // landing proof must start from the actual unpowered successor, not a
     // guessed burnout. Never authorize another rocket or a touchdown here.
-    Decision waitForCoast() {
+    public Decision waitForCoast() {
         if (thrustTimedOut()) return failed("THRUST_TIMEOUT", null);
         if (!awaitingCoast() || frame.mode() != Mode.GLIDE || frame.result() != Replay.Result.RUNNING)
             throw new IllegalStateException("no outstanding impulse");
@@ -1303,7 +1303,7 @@ public final class Cruise {
         return decide(preview, false);
     }
 
-    boolean seekAlternate() {
+    public boolean seekAlternate() {
         return seekAlternate;
     }
 
@@ -1405,7 +1405,7 @@ public final class Cruise {
         return d;
     }
 
-    Decision decide(boolean preview, boolean wholeRoute) {
+    public Decision decide(boolean preview, boolean wholeRoute) {
         seekAlternate = contactAhead = false;
         var d = select(preview, wholeRoute);
         return trial || wholeRoute ? d : monitor(d, preview);

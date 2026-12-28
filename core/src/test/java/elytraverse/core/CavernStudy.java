@@ -19,7 +19,7 @@ public final class CavernStudy {
     private final byte[] cells = new byte[SIZE * SIZE * HEIGHT];
     private final List<Vec> sites = new ArrayList<>();
 
-    CavernStudy(java.util.function.Function<Cell, Block> source) {
+    public CavernStudy(java.util.function.Function<Cell, Block> source) {
         int i = 0;
         for (int x = -128; x < 128; x++)
             for (int z = -128; z < 128; z++)
@@ -35,7 +35,7 @@ public final class CavernStudy {
         sample();
     }
 
-    void save(Path file) throws IOException {
+    public void save(Path file) throws IOException {
         try (var out = new GZIPOutputStream(Files.newOutputStream(file))) { out.write(cells); }
     }
 
@@ -65,8 +65,8 @@ public final class CavernStudy {
                 }
     }
 
-    record Pair(Vec start, Vec goal) {}
-    Pair pair(int index) {
+    public record Pair(Vec start, Vec goal) {}
+    public Pair pair(int index) {
         var r = new SplittableRandom(0x9e3779b97f4a7c15L * index + 285781).split();
         int range = 56 + index % 3 * 44;
         for (int i = 0; i < 10000 && !sites.isEmpty(); i++) {

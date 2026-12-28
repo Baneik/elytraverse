@@ -14,4 +14,5 @@ pluginManagement {
 }
 rootProject.name = "elytraverse"
 
-include 'core'
+include 'core', 'client', 'fabric-26.2'
+project(':fabric-26.2').projectDir = file('platforms/fabric/mc-26.2')

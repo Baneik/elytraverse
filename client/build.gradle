@@ -1,0 +1,18 @@
+plugins {
+    id 'java-library'
+}
+
+base.archivesName = 'elytraverse-client'
+tasks.withType(JavaCompile).configureEach { options.release = 21 }
+dependencies { api project(':core') }
+
+tasks.register('clientChecks', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'elytraverse.client.ClientChecks'
+    workingDir rootProject.file('testing/scenarios')
+}
+tasks.named('test') {
+    dependsOn clientChecks
+    failOnNoDiscoveredTests = false
+}

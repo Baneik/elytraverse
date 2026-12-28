@@ -22,11 +22,11 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
             if (drop < 0 || drop > 1) throw new IllegalArgumentException("invalid surface search depth");
         }
 
-        double distance(Vec p) {
+        public double distance(Vec p) {
             return Math.hypot(p.x() - center.x(), p.z() - center.z());
         }
 
-        boolean outside(Vec p) {
+        public boolean outside(Vec p) {
             return distance(p) > radius;
         }
     }
@@ -34,7 +34,7 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
     public record Control(int ticks, Look look, Set<Action> actions) {}
     public record Edit(Box box, Block block) {}
 
-    Scenario withTarget(Target resolved) {
+    public Scenario withTarget(Target resolved) {
         return new Scenario(known, start, gear, resolved, limits, glideTicks, controls, edits,
                 confirmations, burns, cancellations);
     }

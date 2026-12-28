@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "package": "elytraverse.fabric.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "LevelMixin",
+    "KeyboardMixin",
+    "MovementMixin",
+    "MouseMixin",
+    "CameraMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

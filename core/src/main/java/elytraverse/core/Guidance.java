@@ -8,8 +8,8 @@ import static java.lang.Math.*;
 import java.util.*;
 
 /** Branch after an observed missing impulse. Never expose the sampled lifetime to the policy. */
-final class Guidance {
-    static final double NOISE = .01, EPS = .002, CLIMB = 25;
+public final class Guidance {
+    public static final double NOISE = .01, EPS = .002, CLIMB = 25;
     static final int N = 12;
     final int hi, lo, rockets;
     final Scenario task;
@@ -52,7 +52,7 @@ final class Guidance {
                 a.x() * b.y() - a.y() * b.x());
     }
 
-    static double dist(Vec x, Vec y) {
+    public static double dist(Vec x, Vec y) {
         return hypot(Tube.sep(x, y), x.y() - y.y());
     }
 

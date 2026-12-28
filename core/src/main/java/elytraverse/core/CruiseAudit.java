@@ -64,7 +64,7 @@ public final class CruiseAudit {
         return y;
     }
 
-    static String levels(String text) {
+    public static String levels(String text) {
         var match = LEVELS.matcher(text);
         if (!match.find()) return null;
         String order = match.group(1).strip();

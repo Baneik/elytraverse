@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Set;
 
 /** Free-space guidance. Cruise still has to verify each command against live terrain. */
-final class Endurance {
+public final class Endurance {
     static final int SLEW = 5;
     // Shorter dives can lose height on every pull-up. At 90 ticks the
     // settled cycle still gains about three blocks per pass.
@@ -20,10 +20,10 @@ final class Endurance {
     private static final int NEUTRAL = 229;
     private static final int HEADROOM = 124;
 
-    static final int DEFAULT_FLOOR = 336;
+    public static final int DEFAULT_FLOOR = 336;
     private static final double APPROACH_RATIO = 4.5;
 
-    enum Phase { CLIMB, CYCLE, APPROACH }
+    public enum Phase { CLIMB, CYCLE, APPROACH }
 
     private final Target goal;
     private final double floor, roof;
@@ -33,7 +33,7 @@ final class Endurance {
 
     // Leave the normal controller in charge if the climb and final glide
     // already span the leg. The actual handoff uses the observed height.
-    static boolean useful(Start start, Target goal, int floor) {
+    public static boolean useful(Start start, Target goal, int floor) {
         double y = max(floor, goal.center().y()) + HEADROOM;
         double climb = max(0, y - start.position().y());
         return goal.distance(start.position()) > climb
@@ -113,7 +113,7 @@ final class Endurance {
     }
 
     // Low and high are feet offsets from the cycle boundary, not absolute altitudes.
-    record Profile(List<Control> controls, int ticks, Vec offset, Vec end, double low, double high) {}
+    public record Profile(List<Control> controls, int ticks, Vec offset, Vec end, double low, double high) {}
 
     private static void phase(List<Control> path, double yaw, int pitch, int ticks) {
         // Transitions count toward the phase. Each cycle begins and ends looking up 20 degrees.
@@ -126,7 +126,7 @@ final class Endurance {
         path.add(new Control(ticks, new Look(yaw, pitch), Set.of()));
     }
 
-    static List<Control> cycle(double yaw, int dive) {
+    public static List<Control> cycle(double yaw, int dive) {
         if (dive < MIN_DIVE || dive > MAX_DIVE) throw new IllegalArgumentException("dive duration");
         var path = new ArrayList<Control>();
         phase(path, yaw, 40, dive);
@@ -136,7 +136,7 @@ final class Endurance {
         return List.copyOf(path);
     }
 
-    static Profile predict(List<Control> path, Vec velocity) {
+    public static Profile predict(List<Control> path, Vec velocity) {
         int ticks = 0;
         double low = 0, high = 0;
         var offset = Vec.ZERO;
@@ -158,7 +158,7 @@ final class Endurance {
     // Around the steady orbit an extra dive tick costs about 0.27 blocks per cycle.
     // Correct roughly half the altitude error each time. A safe boundary height
     // alone does not imply clearance at the delayed bottom or peak of the arc.
-    static Profile next(Vec velocity, double feet, double yaw, double floor, double roof) {
+    public static Profile next(Vec velocity, double feet, double yaw, double floor, double roof) {
         if (!(floor <= feet && feet + Terrain.GLIDING <= roof)) return null;
         int dive = (int) clamp(round(NEUTRAL + 2 * (feet - floor - HEADROOM)), MIN_DIVE, MAX_DIVE);
         var p = predict(cycle(yaw, dive), velocity);

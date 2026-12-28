@@ -31,7 +31,7 @@ public final class Diversion {
         return task.limits().rockets() == 0 && PAD.surface().equals(task.target().surface());
     }
 
-    static int remaining(Scenario task, Replay.Frame frame, int durability) {
+    public static int remaining(Scenario task, Replay.Frame frame, int durability) {
         return min(task.limits().ticks() - frame.tick(), (durability - 3) * 20);
     }
 
@@ -123,9 +123,9 @@ public final class Diversion {
         return new Search("NO_ROUTE", work, sites.size(), tried, null);
     }
 
-    record Proof(Scenario task, int work, List<Control> path) {}
+    public record Proof(Scenario task, int work, List<Control> path) {}
 
-    static Proof destination(Scenario original, Replay.Frame frame, Start actual, int durability,
+    public static Proof destination(Scenario original, Replay.Frame frame, Start actual, int durability,
             Function<Cell, Block> read) {
         return verify(original, actual, original.target(), remaining(original, frame, durability),
                 durability, read, BUDGET);

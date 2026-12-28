@@ -1,0 +1,93 @@
+package elytraverse.fabric;
+
+import static elytraverse.fabric.Settings.INSTANCE;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.network.chat.Component;
+
+final class LayoutScreen extends Screen {
+    private final Screen parent;
+    private FlightHud.Box bar, list, drag;
+    private double offsetX, offsetY;
+    private boolean movingList;
+
+    LayoutScreen(Screen parent) {
+        super(Component.literal("界面布局"));
+        this.parent = parent;
+    }
+
+    @Override
+    protected void init() {
+        add(
+                "重置状态条",
+                -145,
+                () -> {
+                    INSTANCE.barX = 50;
+                    INSTANCE.barY = 0;
+                });
+        add(
+                "重置快捷选点",
+                -47,
+                () -> {
+                    INSTANCE.listX = 100;
+                    INSTANCE.listY = 50;
+                });
+        add("完成", 51, this::onClose);
+    }
+
+    private void add(String text, int x, Runnable action) {
+        addRenderableWidget(
+                Button.builder(Component.literal(text), b -> action.run())
+                        .bounds(width / 2 + x, height - 27, 94, 20)
+                        .build());
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor g, int x, int y, float t) {
+        super.extractRenderState(g, x, y, t);
+        g.centeredText(font, title, width / 2, height - 44, FlightHud.WHITE);
+        bar = FlightHud.bar(g, font, "巡航   378 格   烟花 1/8   初估 2", FlightHud.MINT);
+        list = FlightHud.wheel(g, font, null);
+    }
+
+    @Override
+    public boolean mouseClicked(MouseButtonEvent e, boolean twice) {
+        if (super.mouseClicked(e, twice)) return true;
+        if (e.button() != 0 || list == null) return false;
+        movingList = list.contains(e.x(), e.y());
+        drag = movingList ? list : bar.contains(e.x(), e.y()) ? bar : null;
+        if (drag == null) return false;
+        offsetX = e.x() - drag.x();
+        offsetY = e.y() - drag.y();
+        return true;
+    }
+
+    @Override
+    public boolean mouseDragged(MouseButtonEvent e, double dx, double dy) {
+        if (drag == null) return super.mouseDragged(e, dx, dy);
+        int x = Math.clamp(Math.round((e.x() - offsetX - 8) * 100 / drag.roomX(width)), 0, 100);
+        int y = Math.clamp(Math.round((e.y() - offsetY - 8) * 100 / drag.roomY(height)), 0, 100);
+        if (movingList) {
+            INSTANCE.listX = x;
+            INSTANCE.listY = y;
+        } else {
+            INSTANCE.barX = x;
+            INSTANCE.barY = y;
+        }
+        return true;
+    }
+
+    @Override
+    public boolean mouseReleased(MouseButtonEvent e) {
+        drag = null;
+        return super.mouseReleased(e);
+    }
+
+    @Override
+    public void onClose() {
+        minecraft.gui.setScreen(parent);
+    }
+}

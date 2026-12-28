@@ -9,16 +9,16 @@ import java.util.*;
 
 /** A verified static flight and the observations required before each action. */
 public final class Plan {
-    static final int ACK = 1, DELAY = 2, BURN = 20;
+    public static final int ACK = 1, DELAY = 2, BURN = 20;
     private final Scenario flight;
     private final List<Frame> trace;
 
-    Plan(Scenario flight, List<Frame> trace) {
+    public Plan(Scenario flight, List<Frame> trace) {
         this.flight = flight;
         this.trace = trace;
     }
 
-    static Scenario schedule(Scenario task, List<Control> controls) {
+    public static Scenario schedule(Scenario task, List<Control> controls) {
         Set<Integer> confirmations = new HashSet<>();
         Map<Integer, Integer> burns = new HashMap<>();
         int tick = 1;
@@ -35,7 +35,7 @@ public final class Plan {
 
     List<Control> controls() { return flight.controls(); }
 
-    static List<Control> expand(List<Control> path) {
+    public static List<Control> expand(List<Control> path) {
         var steps = new ArrayList<Control>();
         for (Control c : path) {
             for (int i = 0; i < c.ticks(); i++) {
