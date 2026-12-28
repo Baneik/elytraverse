@@ -40,10 +40,17 @@ final class CruiseChecks {
     }
 
     private static Scenario task(int distance, int rockets) {
+        return task(distance, rockets, .5);
+    }
+
+    private static Scenario task(int distance, int rockets, double x) {
         var input = FlightPolicyChecks.platform(rockets, distance);
+        var base = input.start();
+        var start = new Scenario.Start(base.mode(), new Vec(x, base.position().y(), base.position().z()),
+                base.velocity(), base.look());
         return new Scenario(
                 new Box(new Cell(-80, 0, -80), new Cell(80, 319, distance + 80)),
-                input.start(),
+                start,
                 input.gear(),
                 input.target(),
                 new Limits(2400, rockets, .35, .2),
@@ -853,7 +860,10 @@ final class CruiseChecks {
     // A late client impulse clears the jamb by one centimetre. The
     // independent server momentum clips it on the X substep of the turn.
     private static void ignitionCorner() {
-        var input = task(120, 1);
+        // At -90 degrees rounded sight still steers. Shift the launch by the
+        // measured difference at tick 8 to keep the same centimetre gap.
+        double x = Physics.MODEL == Physics.Model.ROUNDED ? .602 : .5;
+        var input = task(120, 1, x);
         var wall = new Cell(5, 66, 0);
         var map = new Terrain(input.known(), c -> c.equals(wall) || c.y() < 64 ? WALL : Block.AIR);
         var sim = new Replay(input, map);

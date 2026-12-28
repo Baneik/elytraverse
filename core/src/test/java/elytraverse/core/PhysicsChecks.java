@@ -14,7 +14,33 @@ public final class PhysicsChecks {
         System.out.println(label + " expected=" + expected + " actual=" + actual);
     }
 
+    private static void bounds() {
+        var random = new java.util.Random(2104);
+        for (int i = 0; i < 1000; i++) {
+            double dx = random.nextDouble(-.004, .004), dz = random.nextDouble(-.004, .004);
+            var v = new Vec(random.nextDouble(-.006, .006), random.nextDouble(-.1, .1),
+                    random.nextDouble(-.006, .006));
+            var tube = new Tube(Vec.ZERO, v, 0, 0, Math.hypot(dx, dz), .001);
+            Vec p = Vec.ZERO;
+            v = v.add(new Vec(dx, random.nextDouble(-.001, .001), dz));
+            for (int t = 0; t < 12; t++) {
+                var look = new Look(random.nextDouble(-360, 360), t == 0 ? -90 : random.nextDouble(-90, 90));
+                boolean thrust = random.nextInt(6) == 0;
+                tube = tube.next(look, thrust);
+                var step = Physics.glide(v, look, thrust);
+                p = p.add(step.move());
+                v = step.velocity();
+                if (Tube.sep(tube.p(), p) > tube.x() || Math.abs(tube.p().y() - p.y()) > tube.y()
+                        || Tube.sep(tube.v(), v) > tube.s() || Math.abs(tube.v().y() - v.y()) > tube.w()
+                        || Math.abs(tube.v().x() - v.x()) > tube.sx() || Math.abs(tube.v().z() - v.z()) > tube.sz())
+                    throw new AssertionError("escaped tube at sample " + i + " tick " + t);
+            }
+        }
+    }
+
     public static void main(String... args) {
+        bounds();
+        System.out.println("Physics: " + Physics.MODEL);
         Look level = new Look(0, 0);
         var jump = Physics.travel(Vec.ZERO, true, true);
         report("jump.dy", 0.41999998688697815, jump.move().y());
@@ -29,7 +55,11 @@ public final class PhysicsChecks {
         report("ignition.dz", 0.0018 * 0.99f, powered.move().z());
         report("ignition.vz", 0.85 + 0.0009 * 0.99f, powered.velocity().z());
         var tilted = Physics.glide(new Vec(0.2, -0.1, 0.3), new Look(37, -45), true);
-        near("quantized sight", 0.6268980818744248, tilted.velocity().z());
+        near("quantized sight", switch (Physics.MODEL) {
+            case STANDARD -> 0.6268980818744248;
+            case ROUNDED -> 0.6269435236876519;
+            case AXIS -> 0.6269441360385797;
+        }, tilted.velocity().z());
         near("continuous lift", -0.10766895379574921, tilted.move().y());
         var slide = Physics.slide(new Vec(0, 0, 0.25), level, 3, 2);
         report("upright.dz", 0.25, slide.move().z());
@@ -40,10 +70,17 @@ public final class PhysicsChecks {
 
         var tiny = Physics.glide(new Vec(0.002, -0.002, 0.002), level, false);
         near("zero tiny speeds", coast.move().z(), tiny.move().z());
-        near("joint threshold", 0.9 * 0.99f * 0.0022,
+        near("horizontal threshold", Physics.MODEL == Physics.Model.AXIS ? 0 : 0.9 * 0.99f * 0.0022,
                 Physics.glide(new Vec(0.0022, 0, 0.0022), level, false).move().x());
         near("inclusive threshold", 0.9 * 0.99f * 0.003,
                 Physics.glide(new Vec(0.003, 0, 0), level, false).move().x());
+
+        var center = new Vec(.00301, 0, .10);
+        var peer = new Vec(.00299, 0, .10);
+        var next = new Tube(Vec.ZERO, center, 0, 0, .00002000001, 0).next(level, false);
+        var actual = Physics.glide(peer, level, false);
+        if (Tube.sep(next.v(), actual.velocity()) > next.s() || Tube.sep(next.p(), actual.move()) > next.x())
+            throw new AssertionError("threshold crossing escaped tube");
 
         // Cardinal headings preserve exact symmetry. Other headings can round to adjacent bins.
         Vec v = new Vec(0.2, -0.12, 0.7);

@@ -223,12 +223,13 @@ public final class Guidance {
                 throw new Stop(i == touch - 1 ? "TOUCH" : "APPROACH");
             x = y;
         }
-        // After contact the entire support was checked. Horizontal speed trims
-        // to zero immediately and the vertical sight keeps it there.
+        // After contact the next tick trims horizontal motion. Bound cumulative
+        // drift inside the slack reserved for the full support by clearTo.
         for (int i = touch; i < path.size(); i++) {
             var c = path.get(i);
-            if (!c.actions().isEmpty() || Physics.prepare(c.look()).heading() != null)
-                throw new AssertionError();
+            var motion = Physics.glide(Vec.ZERO, c.look(), false).move();
+            if (!c.actions().isEmpty() || motion.y() >= 0 || motion.horizontal() * (path.size() - touch) >= Tube.POS)
+                throw new Stop("SLIDE");
         }
         return path;
     }

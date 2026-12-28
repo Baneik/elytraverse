@@ -6,8 +6,20 @@ public final class Physics {
 
     static final double MIN_SPEED = 0.003, GLIDE_DRAG = 0.99f, STEERING = 0.1;
 
-    // Sight uses quantized float trigonometry. The index calculation is double
-    // precision, including the quarter-turn offset before truncation for cosine.
+    enum Model { STANDARD, ROUNDED, AXIS }
+    static final Model MODEL = model();
+
+    // Plain javac studies without resources use the original model.
+    private static Model model() {
+        try (var in = Physics.class.getResourceAsStream("physics.txt")) {
+            return in == null ? Model.STANDARD
+                    : Model.valueOf(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.US_ASCII).trim());
+        } catch (java.io.IOException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    // A tiny nonzero horizontal sight at vertical pitch still gives a unit heading.
     private static final float[] SINE = new float[65536];
     private static final double INDEX = SINE.length / (2 * Math.PI);
     static final double ANGLE_STEP = 1 / INDEX;
@@ -20,11 +32,18 @@ public final class Physics {
     }
 
     private static float sin(float angle) {
-        return SINE[(int) (angle * INDEX) & 0xffff];
+        if (MODEL == Model.AXIS) return SINE[(int) (angle * (float) INDEX) & 0xffff];
+        if (MODEL == Model.ROUNDED) {
+            float value = SINE[(int) (long) (Math.abs(angle) * INDEX + 0.5) & 0xffff];
+            return angle < 0 ? -value : value;
+        }
+        return SINE[(int) (long) (angle * INDEX) & 0xffff];
     }
 
     private static float cos(float angle) {
-        return SINE[(int) (angle * INDEX + SINE.length / 4) & 0xffff];
+        if (MODEL == Model.AXIS) return SINE[(int) (angle * (float) INDEX + 16384f) & 0xffff];
+        double index = MODEL == Model.ROUNDED ? Math.abs(angle) * INDEX + 16384 + 0.5 : angle * INDEX + 16384;
+        return SINE[(int) (long) index & 0xffff];
     }
 
     public record Look(double yaw, double pitch) {
@@ -38,8 +57,9 @@ public final class Physics {
     public record Step(Vec move, Vec velocity) {}
 
     static Vec trim(Vec v) {
-        // Players use the length of the horizontal velocity for both components.
         double y = Math.abs(v.y()) < MIN_SPEED ? 0 : v.y();
+        if (MODEL == Model.AXIS)
+            return new Vec(Math.abs(v.x()) < MIN_SPEED ? 0 : v.x(), y, Math.abs(v.z()) < MIN_SPEED ? 0 : v.z());
         return v.x() * v.x() + v.z() * v.z() < MIN_SPEED * MIN_SPEED ? new Vec(0, y, 0) : v.withY(y);
     }
 

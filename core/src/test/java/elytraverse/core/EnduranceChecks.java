@@ -200,9 +200,15 @@ public final class EnduranceChecks {
     }
 
     public static void main(String... args) throws IOException {
-        steady(220, 2.296, 464.379);
-        steady(229, .011, 488.736);
-        steady(230, -.255, 491.457);
+        if (Physics.MODEL == Physics.Model.ROUNDED) {
+            steady(220, 2.304, 464.366);
+            steady(229, .020, 488.723);
+            steady(230, -.247, 491.444);
+        } else {
+            steady(220, 2.296, 464.379);
+            steady(229, .011, 488.736);
+            steady(230, -.255, 491.457);
+        }
         for (int yaw : new int[] {0, 37, -73, 180}) feedback(yaw);
         var v = new Vec(0, .66745, .31556);
         check(next(v, 360, 0, FLOOR, 561) == null, "accepted insufficient pull-out height");

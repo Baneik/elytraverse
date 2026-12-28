@@ -34,9 +34,38 @@ final class GlidePath {
     }
 
     private record Leg(int ticks, int beforeTurn, double turn, double heading,
-                       double length, double offset, double drift, double lead) {
+                       double length, double offset, double drift, double lead, double[] impulse, int from) {
         void append(List<Control> path, double direction) {
-            append(path, direction - offset, 0, 0);
+            if (MODEL == Model.AXIS) brakeInWorld(path, direction - offset);
+            else append(path, direction - offset, 0, 0);
+        }
+
+        // Per-axis trim is not rotation invariant. After rotating the leg, replay
+        // the acceleration and solve the braking circle in the world frame.
+        private void brakeInWorld(List<Control> path, double start) {
+            Vec v = Vec.ZERO;
+            Look forward = look(start, 0);
+            Vec heading = prepare(forward).heading();
+            if (beforeTurn > 0) path.add(new Control(beforeTurn, forward, Set.of()));
+            for (int i = 0; i < beforeTurn; i++) {
+                v = trim(v);
+                v = v.scale(A).add(heading.scale(B * v.horizontal() + impulse[from + i]));
+            }
+            double target = 0;
+            for (int i = ticks - 1; i > beforeTurn; i--) target = (target + impulse[from + i]) / BRAKE;
+            for (int i = beforeTurn; i < ticks; i++) {
+                v = trim(v);
+                double speed = v.horizontal(), radius = B * speed + impulse[from + i];
+                double angle = bearing(v) + PI;
+                if (i == beforeTurn && speed > 0 && radius > 0) {
+                    double bend = GlidePath.turn(A * speed, radius, target);
+                    double delta = IEEEremainder(start + turn - bearing(v), 2 * PI);
+                    angle = bearing(v) + copySign(bend, delta);
+                }
+                var aim = look(angle, 0);
+                path.add(new Control(1, aim, Set.of()));
+                v = v.scale(A).add(prepare(aim).heading().scale(radius));
+            }
         }
 
         void append(List<Control> path, double start, int split, double first) {
@@ -89,7 +118,7 @@ final class GlidePath {
                 // For a split, the second arm includes the entire braking
                 // displacement. A single heading uses the full drift instead.
                 if (split == 0) drift += carry * tail / required;
-                return new Leg(end - first, i - first, turn, heading, hypot(px, pz), atan2(px, pz), drift, lead);
+                return new Leg(end - first, i - first, turn, heading, hypot(px, pz), atan2(px, pz), drift, lead, impulse, first);
             }
             vx = nextX;
             vz = nextZ;
@@ -122,6 +151,7 @@ final class GlidePath {
             var leg = leg(impulse, first, first + ticks, brake);
             if (leg == null) return null;
             double a = bearing(offset);
+            if (MODEL == Model.AXIS && !reserve.test(ticks)) return null;
             leg.append(path, a);
             offset = offset.add(new Vec(-sin(a), 0, -cos(a)).scale(leg.length));
             first += ticks;
@@ -306,6 +336,8 @@ final class GlidePath {
             one = leg(impulse, first, split, scratch);
             two = leg(impulse, split, end, scratch);
         }
+
+        int ticks() { return one.ticks + two.ticks; }
 
         boolean possible() { return one != null && two != null; }
 

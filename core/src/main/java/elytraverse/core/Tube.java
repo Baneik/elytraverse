@@ -7,7 +7,11 @@ import static java.lang.Math.*;
 import java.util.*;
 
 /** One centre and independent Euclidean horizontal / absolute vertical radii. */
-record Tube(Vec p, Vec v, double x, double y, double s, double w) {
+record Tube(Vec p, Vec v, double x, double y, double s, double w, double sx, double sz) {
+    Tube(Vec p, Vec v, double x, double y, double s, double w) {
+        this(p, v, x, y, s, w, s, s);
+    }
+
     Tube(Vec p, Vec v) {
         this(p, v, 0, 0, 0, 0);
     }
@@ -32,31 +36,49 @@ record Tube(Vec p, Vec v, double x, double y, double s, double w) {
         var a = Physics.prepare(look);
         var b = Physics.glide(v, a, powered);
         // Piecewise trim can jump. Include zero and the untrimmed set if necessary.
-        double r = v.horizontal(), u = abs(v.y());
-        double h = trimRadius(r, s, Physics.trim(v).horizontal()),
-                j = trimRadius(u, w, abs(Physics.trim(v).y()));
+        Vec trimmed = Physics.trim(v);
+        boolean axis = Physics.MODEL == Physics.Model.AXIS;
+        double hx = axis ? trimRadius(abs(v.x()), sx, abs(trimmed.x())) : 0;
+        double hz = axis ? trimRadius(abs(v.z()), sz, abs(trimmed.z())) : 0;
+        double h = axis ? hypot(hx, hz) : trimRadius(v.horizontal(), s, trimmed.horizontal());
+        // Within a single trim region the map is a projection. Preserve the
+        // Euclidean bound there, and propagate component bounds across jumps.
+        if (axis && abs(abs(v.x()) - Physics.MIN_SPEED) > sx + VEL
+                && abs(abs(v.z()) - Physics.MIN_SPEED) > sz + VEL) h = min(h, s);
+        double j = trimRadius(abs(v.y()), w, abs(trimmed.y()));
         double lift = a.heading() == null ? 0 : a.lift(),
                 climb = a.heading() == null ? 0 : max(0, a.sight().y());
         // Steering and the climb cost both multiply the same speed along the heading.
         // The dive term is constant zero when the whole interval is rising.
-        double dive = Physics.trim(v).y() - j > .08 * (1 - .75 * lift) + VEL ? 0 : lift;
+        double dive = trimmed.y() - j > .08 * (1 - .75 * lift) + VEL ? 0 : lift;
         double ds = (.990001 - .035639 * climb) * h + .089101 * dive * j + VEL;
         double dw =
                 .980001
-                                * ((Physics.trim(v).y() + j <= .08 * (1 - .75 * lift) - VEL
+                                * ((trimmed.y() + j <= .08 * (1 - .75 * lift) - VEL
                                                         ? 1 - .1 * lift
                                                         : 1)
                                                 * j
                                         + .128 * climb * h)
                         + VEL;
         double k = powered ? .5 : 1;
+        double dx = ds, dz = ds;
+        if (axis) {
+            double along = (.099001 - .035639 * climb) * h + .089101 * dive * j;
+            dx = min(ds, (a.heading() == null ? .990001 * hx
+                    : .891001 * hx + abs(a.heading().x()) * along) + VEL);
+            dz = min(ds, (a.heading() == null ? .990001 * hz
+                    : .891001 * hz + abs(a.heading().z()) * along) + VEL);
+            ds = min(ds, hypot(dx, dz));
+        }
         return new Tube(
                 p.add(b.move()),
                 b.velocity(),
                 x + ds + POS,
                 y + dw + POS,
                 k * ds + VEL,
-                k * dw + VEL);
+                k * dw + VEL,
+                k * dx + VEL,
+                k * dz + VEL);
     }
 
     private static double trimRadius(double r, double d, double actual) {

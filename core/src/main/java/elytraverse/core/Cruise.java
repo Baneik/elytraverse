@@ -1092,8 +1092,10 @@ public final class Cruise {
             steps += decision.work() - pilot.reused;
             pilot.reused = 0;
             if (decision.command() == null) return null;
-            // Repeated burns at one opening suggest a different path may
-            // help. Finish the trial: even a long climb can still succeed.
+            // Reserve a quarter of the shared budget for new geometry when
+            // repeated burns stall the first guide. Never shorten verification
+            // of the alternative or accept an unfinished trial.
+            if (stalledTrial && reserveDetour && steps >= TRIAL_LIMIT * 3 / 4) return null;
             if (route != null && f.mode() == Mode.GLIDE && decision.command().actions().contains(IGNITE)
                     && task.target().distance(f.position()) > CRUISE_DISTANCE) {
                 var aim = pilot.corridorAim();
@@ -1169,7 +1171,7 @@ public final class Cruise {
     }
 
     private double bestTurns = Double.POSITIVE_INFINITY;
-    private boolean stalledTrial;
+    private boolean stalledTrial, reserveDetour;
     private int slowTicks;
 
     private boolean acceptable(Trial sample) {
@@ -1256,11 +1258,16 @@ public final class Cruise {
         var route = Corridor.search(view, frame, goal, false, false);
         boolean direct = route != null && route.straight();
         if (direct && verify(view, null, false)) return true;
-        if (route != null && verify(view, route, true)) return true;
+        reserveDetour = true;
+        if (route != null && verify(view, route, true)) {
+            reserveDetour = false;
+            return true;
+        }
         var reverse = steps >= TRIAL_LIMIT ? null : Corridor.search(view, frame, goal, true, false);
         if (reverse != null && !(direct && reverse.straight())) verify(view, reverse, true);
         // Only a failed preflight can trigger another search. At a stalled
         // bend try new geometry first, otherwise keep the usual retries first.
+        reserveDetour = false;
         boolean detourFirst = stalledTrial;
         if (detourFirst) tryGentlerPath(view, goal, route, reverse);
         // A missed turn or a grid miss does not rule out the unrestricted controller.

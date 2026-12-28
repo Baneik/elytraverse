@@ -298,8 +298,14 @@ public final class Reachability {
         }
         Vec remaining = goal.add(p.scale(-1));
         if (early) return enter(path, remaining, v.y(), i, n);
+        if (Physics.MODEL == Physics.Model.AXIS && !reserveEnvelope(n - i)) return null;
+        int size = path.size();
         if (!connect(remaining, impulse, i, n, forward, path, this::reserveEnvelope, snapshot != null)) return null;
-        return verify(path, elapsed + n);
+        var plan = verify(path, elapsed + n);
+        if (plan != null || exhausted || Physics.MODEL != Physics.Model.AXIS) return plan;
+        // Component clipping breaks rotational symmetry. A neighbouring split
+        // can finish at rest when the first rotated construction fails replay.
+        return bends(path.subList(0, size), remaining, impulse, i, n, elapsed + n, false, v.y());
     }
 
     // Once the horizontal speed trims to zero, vertical sight can spend surplus
@@ -431,6 +437,7 @@ public final class Reachability {
                             != Terrain.Kind.CLEAR) continue sides;
                 }
             }
+            if (Physics.MODEL == Physics.Model.AXIS && !reserveEnvelope(bend.ticks())) return null;
             var path = new ArrayList<>(head);
             bend.append(angles, path);
             Plan plan = verify(path, touchdown);
@@ -453,7 +460,8 @@ public final class Reachability {
         Frame last = snapshot == null ? Replay.run(flight, trace::add) : new Replay(flight, snapshot).execute(trace::add);
         charge(last.tick());
         if (last.result() == Replay.Result.SUCCESS) {
-            if (early && trace.get(last.contactTick()).impact().horizontal() >= Physics.MIN_SPEED)
+            if ((early || Physics.MODEL == Physics.Model.AXIS)
+                    && trace.get(last.contactTick()).impact().horizontal() >= Physics.MIN_SPEED)
                 return null;
             return new Plan(flight, List.copyOf(trace));
         }
