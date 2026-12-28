@@ -191,7 +191,7 @@ def setup(server, name, index, sites):
         origin, goal = sites
     else:
         distance = 150 if tunnel else {"main": 64, "offhand": 160, "pack": 320, "swap": 480,
-                                       "redirect": 320, "resume": 320, "correction": 320}[name]
+                                       "redirect": 320, "resume": 320, "correction": 320, "damage": 320}[name]
         origin, goal = dict(x=0, y=y, z=0), dict(x=0, y=y, z=distance)
     slot = {"offhand": "weapon.offhand", "pack": "inventory.0"}.get(name, "hotbar.0")
     server.send("kill @e[type=minecraft:firework_rocket]", "clear @a",
@@ -247,9 +247,10 @@ def run(server, client, game, cases, args):
         if args.stall_ms and args.stall_at != "touch":
             wait(game / f"{i}.{args.stall_at}", 40)
             server.stall(args.stall_ms)
-        if name == "correction":
+        if name in ("correction", "damage"):
             wait(game / f"{i}.air", 40)
-            server.send("execute as @p at @s run tp @s ~12 ~ ~")
+            server.send("execute as @p at @s run tp @s ~12 ~ ~" if name == "correction"
+                        else "damage @p 1 minecraft:fly_into_wall")
         if name.startswith("divert"):
             wait(game / f"{i}.air", 40)
             server.send("fill -9 200 80 9 211 80 stone")
@@ -283,9 +284,14 @@ def run(server, client, game, cases, args):
               "stock", result["stock"], "used", summary["ignitions"], flush=True)
         if summary["reason"] != result["reason"] or not summary["remote"] or summary["pauseRequested"]:
             errors.append(name + ": incorrect world type")
-        if name == "correction":
-            if (result["left"] or result["reason"] != "STATE_CHANGED" or not p["gliding"]
-                    or p["p"]["x"] < 10 or "disconnectOnDiversion" in summary):
+        if name in ("correction", "damage"):
+            if name == "damage":
+                damage = summary.get("damage", {})
+                observed = (result["reason"] == "DAMAGE" and damage.get("lastSource") == "flyIntoWall"
+                            and damage.get("health") == 19)
+            else:
+                observed = result["reason"] == "STATE_CHANGED" and p["p"]["x"] >= 10
+            if result["left"] or not observed or not p["gliding"] or "disconnectOnDiversion" in summary:
                 errors.append(name + ": missed airborne handover")
             continue
         if (result["reason"] != expected or result["left"] != (name == "divert-exit")
@@ -337,7 +343,7 @@ def main():
                         help="I agree to https://www.minecraft.net/eula for this disposable server")
     checks = ["main", "offhand", "pack", "swap", "redirect", "resume", "divert", "divert-cancel", "divert-exit"]
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--cases", nargs="+", default=checks, choices=checks + ["correction"])
+    source.add_argument("--cases", nargs="+", default=checks, choices=checks + ["correction", "damage"])
     source.add_argument("--natural", type=Path, help="Use site pairs from a 26.2 batch.jsonl")
     parser.add_argument("--terrain", type=Path, help="Reuse terrain from an isolated test world with the same seed")
     parser.add_argument("--rtt", type=int, default=0, help="Added round trip delay in ms (0..300)")
@@ -365,8 +371,8 @@ def main():
     if len(set(args.cases)) != len(args.cases):
         parser.error("Choose each case once")
     seed, cases = natural_trials(args.natural) if args.natural else (None, dict.fromkeys(args.cases))
-    if any(c in args.cases[:-1] for c in ("divert-exit", "correction")):
-        parser.error("divert-exit or correction must be last")
+    if any(c in args.cases[:-1] for c in ("divert-exit", "correction", "damage")):
+        parser.error("divert-exit, correction or damage must be last")
     manifest = json.loads(VANILLA.with_name("mojang_minecraft_info.json").read_text(encoding="utf-8"))
     if hashlib.sha1(VANILLA.read_bytes()).hexdigest() != manifest["downloads"]["server"]["sha1"]:
         raise RuntimeError("Unexpected vanilla server jar")

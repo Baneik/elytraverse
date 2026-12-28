@@ -62,7 +62,7 @@ python tools/verify_server.py --accept-eula --stall-ms 300 --rtt 100 --jitter 50
 python tools/verify_server.py --accept-eula --stall-at touch --stall-ms 600 --cases divert-exit
 ```
 
-默认检查联机开关、地点保存、主手和副手点火、背包取用、备用鞘翅、空中改道、重新接手以及两种备降设置。备降用例在起飞后由服务端封闭通道。`divert-cancel` 在首次站稳后主动接管，确认复核结束之前不会断线。`divert-exit` 会断开连接，必须放在最后。额外的 `correction` 用服务端传送制造空中位置突变，检查立即交还控制且不暂停或退出。该项需放在最后或单独运行。
+默认检查联机开关、地点保存、主手和副手点火、背包取用、备用鞘翅、空中改道、重新接手以及两种备降设置。备降用例在起飞后由服务端封闭通道。`divert-cancel` 在首次站稳后主动接管，确认复核结束之前不会断线。`divert-exit` 会断开连接，必须放在最后。额外的 `correction` 用服务端传送制造空中位置突变，检查立即交还控制且不暂停或退出。另可用 `damage` 注入 1 点撞墙伤害，验证接管和日志里的伤害类型。两项均需放在最后或单独运行。
 
 ### 时序
 

@@ -234,7 +234,7 @@ final class Journal {
         boolean retain = switch (event) {
             case "target", "plan", "redirect", "resume", "continue", "invalidation", "exception",
                     "velocityDrift", "diversion", "support", "refused", "wingSwap", "cruise",
-                    "disconnectOnDiversion" -> true;
+                    "disconnectOnDiversion", "damage" -> true;
             default -> false;
         };
         if (!retain && !tracing()) return;

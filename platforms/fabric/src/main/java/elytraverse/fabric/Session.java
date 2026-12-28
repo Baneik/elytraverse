@@ -1179,6 +1179,13 @@ final class Session {
         boolean arrived = reason.equals("SUCCESS") || reason.equals("ARRIVED");
         if (supply != null && valid() && (arrived || reason.equals("DIVERTED")) && player.onGround())
             log.event("restoreSlot", "restored", supply.restore(player.getInventory()));
+        if (reason.equals("DAMAGE") && valid()) {
+            // Health and damage events can arrive separately. This is a hint,
+            // never evidence that would justify ignoring a health decrease.
+            var source = player.getLastDamageSource();
+            log.event("damage", "tick", player.tickCount, "health", player.getHealth(),
+                    "lastSource", source == null ? "unknown" : source.getMsgId());
+        }
         if (valid()) log.event("final", "actual", Sample.capture(player));
         if (cruise != null) log.event("cruise", "work", totalWork, "targetKnown", seen);
         boolean emergency = emergency(reason);
