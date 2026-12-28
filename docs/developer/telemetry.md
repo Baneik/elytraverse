@@ -8,6 +8,8 @@
 
 ## 判断一次失败
 
+发生 `DAMAGE` 接管时，摘要中的 `damage` 记录客户端当时的玩家 Tick、血量及最近收到的伤害类型 `lastSource`。伤害事件和血量更新可能分批到达，类型可能缺失或来自上一次事件。不能仅凭该字段推断事故原因。
+
 滚动任务的 `PLAN_` 表示预检时拒绝，`PREFIX_` 表示执行时某一拍未获放行。后缀说明检查失败的位置。尚未加载的远方终点可以保留，抵达前还要检查。
 
 | 后缀 | 结论与处理 |
@@ -88,8 +90,8 @@ python tools/analysis/motion.py "<游戏目录>/logs/elytraverse" > motion.csv
 下例使用 26.2。请按摘要中的 `minecraft` 和 `mod` 选择与记录匹配的 JAR，以免角度取整或低速制动差异影响回放。
 
 ```sh
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.1+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.1+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.1+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.1+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.2+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.2+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.2+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.2+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
 ```
