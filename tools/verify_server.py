@@ -1,4 +1,4 @@
-"""Run a hidden Fabric client against an isolated, unmodified 26.2 server."""
+"""Run a hidden Fabric client against an isolated 26.2 server."""
 import argparse
 import asyncio
 import hashlib
@@ -19,6 +19,27 @@ ROOT = Path(__file__).resolve().parents[1]
 FABRIC = ROOT / "platforms/fabric/mc-26.2"
 CACHE = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle"))
 VANILLA = CACHE / "caches/fabric-loom/26.2/minecraft-server.jar"
+# Pin the tested builds. Never download a server implicitly.
+PAPERCLIP = {
+    "paper": ("paper-26.2-135.jar", "ef3dbc68b013deafdbbee3bebf1ba351671ebcda94a8f136809b7532d5ba2fe1"),
+    "purpur": ("purpur-26.2-2633.jar", "41f7c0535c1cec47ede48d25c8d9bd7f053d4dc44f87293e5a007314dbcfc32c"),
+}
+
+
+def server_jar(name):
+    manifest = json.loads(VANILLA.with_name("mojang_minecraft_info.json").read_text(encoding="utf-8"))
+    with VANILLA.open("rb") as stream:
+        actual = hashlib.file_digest(stream, "sha1").hexdigest()
+    if actual != manifest["downloads"]["server"]["sha1"]:
+        raise RuntimeError("Unexpected vanilla server jar")
+    if name == "vanilla":
+        return VANILLA
+    filename, expected = PAPERCLIP[name]
+    path = ROOT / "build/server-jars" / filename
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+            raise RuntimeError(f"Expected {path} with SHA-256 {expected}")
+    return path
 
 
 def start(args, cwd, **kwargs):
@@ -27,18 +48,30 @@ def start(args, cwd, **kwargs):
 
 
 class Server:
-    def __init__(self, folder, port, seed):
+    def __init__(self, folder, port, seed, jar):
+        if jar != VANILLA:
+            (folder / "cache").mkdir()
+            shutil.copyfile(VANILLA, folder / "cache/mojang_26.2.jar")
+            (folder / "plugins/bStats").mkdir(parents=True)
+            (folder / "plugins/bStats/config.yml").write_text("enabled: false\n")
         self.lines = queue.Queue()
         (folder / "eula.txt").write_text("eula=true\n")
-        world = ("level-type=minecraft:flat\nlevel-seed=20261229\ngenerate-structures=false"
-                 if seed is None else f"level-type=minecraft:normal\nlevel-seed={seed}")
+        if seed is None:
+            # Scripted takeoffs assume the default four layers, with feet at Y=-60.
+            layers = [{"height": height, "block": f"minecraft:{block}"}
+                      for height, block in [(1, "bedrock"), (2, "dirt"), (1, "grass_block")]]
+            settings = json.dumps({"biome": "minecraft:plains", "layers": layers})
+            world = ("level-type=minecraft:flat\nlevel-seed=20261229\ngenerate-structures=false\n"
+                     f"generator-settings={settings}")
+        else:
+            world = f"level-type=minecraft:normal\nlevel-seed={seed}"
         (folder / "server.properties").write_text(
             f"server-ip=127.0.0.1\nserver-port={port}\nmax-players=1\n"
             "online-mode=false\nenforce-secure-profile=false\nenable-rcon=false\nenable-query=false\n"
             f"{world}\n"
             "difficulty=peaceful\nspawn-protection=0\nview-distance=12\nsimulation-distance=6\n"
             "gamemode=survival\npause-when-empty-seconds=-1\n")
-        self.proc = start(["java", "-Xmx1500M", "-jar", str(VANILLA), "nogui"], folder,
+        self.proc = start(["java", "-Xmx1500M", "-jar", str(jar), "nogui"], folder,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                           encoding="utf-8", errors="replace")
         threading.Thread(target=self.read, args=(folder / "console.log",), daemon=True).start()
@@ -48,7 +81,7 @@ class Server:
             for line in self.proc.stdout:
                 log.write(line)
                 log.flush()
-                self.lines.put(line.rstrip())
+                self.lines.put(re.sub(r"\x1b\[[\d;]*m", "", line.rstrip()))
 
     def wait(self, part, timeout=15):
         deadline = time.monotonic() + timeout
@@ -164,7 +197,7 @@ def natural_trials(path):
     return seed, flights
 
 
-def copy_regions(world, target):
+def copy_regions(world, target, paperclip):
     # A freshly generated canopy can differ even at the same seed. Only copy
     # the generated terrain from a finished test, never the player or level data.
     relative = Path("dimensions/minecraft/overworld/region")
@@ -177,6 +210,17 @@ def copy_regions(world, target):
              and not p.is_symlink() and p.is_file()]
     if not files:
         raise ValueError("No region files in the test world")
+    if paperclip:
+        # Paper expects world generation metadata inside each existing dimension.
+        settings = Path("data/minecraft/world_gen_settings.dat")
+        original = source.parent / settings
+        if not original.is_file():
+            original = world / settings
+        if not original.resolve(strict=True).is_relative_to((FABRIC / "build").resolve()):
+            raise ValueError("World generation settings outside the test directory")
+        output = dest.parent / settings
+        output.parent.mkdir(parents=True)
+        shutil.copyfile(original, output)
     for p in files:
         shutil.copyfile(p, dest / p.name)
     print("Copied", len(files), "region files from", world, flush=True)
@@ -213,6 +257,21 @@ def setup(server, name, index, sites):
     server.wait(f"ready-{index}")
     return dict(name=name, start=origin, goal=goal, stock=stock, wings=wings,
                 logout=sites is None and name != "divert")
+
+
+def rocket_stock(stock):
+    # Vanilla and Paper print these plain rocket stacks in different field orders.
+    stacks = re.findall(r"\{([^{}]+)\}", stock)
+    return sum(int(re.search(r"\bcount: (\d+)", item)[1]) for item in stacks
+               if 'id: "minecraft:firework_rocket"' in item)
+
+
+def equipped_wings(equipment):
+    # Undamaged wings have no damage component in vanilla entity data.
+    if 'id: "minecraft:elytra"' not in equipment:
+        return None
+    damage = re.search(r'"minecraft:damage": (\d+)', equipment)
+    return 432 - int(damage[1] if damage else 0)
 
 
 def server_sample(server):
@@ -325,13 +384,24 @@ def run(server, client, game, cases, args):
                 or not result["left"] and result["stock"] != remaining):
             errors.append(name + ": server state")
         stock = equipment if name == "offhand" else inventory
-        if not re.search(r'count: %d, (?:Slot: -?\d+b, )?id: "minecraft:firework_rocket"' % remaining, stock):
+        if rocket_stock(stock) != remaining:
             errors.append(name + ": server rocket stock")
-        # Undamaged wings have no damage component in vanilla entity data.
-        damage = re.search(r'"minecraft:damage": (\d+)', equipment)
-        if ('id: "minecraft:elytra"' not in equipment
-                or int(damage[1] if damage else 0) != 432 - p["wings"]):
+        if name.startswith("divert") and remaining != 1:
+            errors.append(name + ": missing reserve")
+        if equipped_wings(equipment) != p["wings"]:
             errors.append(name + ": server chest")
+        if name == "divert-exit" and result["left"]:
+            (game / "rejoin").touch()
+            rejoined = wait(game / f"{i + 1}.rejoined", 40)
+            last = rejoined["last"]
+            saved_pos, saved_hp, standing, bag, gear = server_sample(server)
+            print("Rejoined", last["p"], "stock", rejoined["stock"], flush=True)
+            if (not last["grounded"] or last["gliding"] or last["health"] != hp
+                    or last["wings"] != p["wings"] or rejoined["stock"] != remaining
+                    or math.dist(pos, [last["p"][k] for k in "xyz"]) > .005
+                    or math.dist(pos, saved_pos) > .005 or saved_hp != hp or not standing
+                    or rocket_stock(bag) != remaining or equipped_wings(gear) != p["wings"]):
+                errors.append(name + ": rejoin")
         if name == "swap" and not 5 < p["wings"] <= 84:
             errors.append(name + ": wings")
     return errors
@@ -341,6 +411,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--accept-eula", action="store_true", required=True,
                         help="I agree to https://www.minecraft.net/eula for this disposable server")
+    parser.add_argument("--server", choices=["vanilla", *PAPERCLIP], default="vanilla")
     checks = ["main", "offhand", "pack", "swap", "redirect", "resume", "divert", "divert-cancel", "divert-exit"]
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--cases", nargs="+", default=checks, choices=checks + ["correction", "damage"])
@@ -373,9 +444,7 @@ def main():
     seed, cases = natural_trials(args.natural) if args.natural else (None, dict.fromkeys(args.cases))
     if any(c in args.cases[:-1] for c in ("divert-exit", "correction", "damage")):
         parser.error("divert-exit, correction or damage must be last")
-    manifest = json.loads(VANILLA.with_name("mojang_minecraft_info.json").read_text(encoding="utf-8"))
-    if hashlib.sha1(VANILLA.read_bytes()).hexdigest() != manifest["downloads"]["server"]["sha1"]:
-        raise RuntimeError("Unexpected vanilla server jar")
+    jar = server_jar(args.server)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -384,11 +453,11 @@ def main():
     root = FABRIC / "build/dedicated" / str(client_port)
     root.mkdir(parents=True)
     print(root, flush=True)
-    print("RTT", args.rtt, "+/-", args.jitter, "ms seed", args.seed, "TPS", args.tps,
+    print(jar.name, "RTT", args.rtt, "+/-", args.jitter, "ms seed", args.seed, "TPS", args.tps,
           "world", seed, "cases", len(cases), "stall", args.stall_ms, args.stall_at, flush=True)
     if args.terrain:
-        copy_regions(args.terrain, root / "world")
-    server = Server(root, port, seed)
+        copy_regions(args.terrain, root / "world", jar != VANILLA)
+    server = Server(root, port, seed, jar)
     game = root / "game"
     try:
         server.wait("Done (", 150)

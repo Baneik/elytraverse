@@ -24,7 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
-/** The external vanilla process owns setup. Only ordinary client observations reach the pilot. */
+/** The external server process owns setup. Only ordinary client observations reach the pilot. */
 public final class DedicatedChecks implements ClientModInitializer {
     private record Site(int x, int y, int z) {}
     private record Trial(String name, Site start, Site goal, int wings, int stock, boolean logout, boolean watchIgnition) {}
@@ -79,17 +79,31 @@ public final class DedicatedChecks implements ClientModInitializer {
         if (++age > (submitted ? 2100 : 600))
             throw new IllegalStateException("Stalled at " + index + " screen="
                     + Game.screen(mc) + " last=" + last);
+        if (Files.exists(root.resolve("stop"))) {
+            mc.stop();
+            return;
+        }
         if (!connecting) {
-            if (!(Game.screen(mc) instanceof TitleScreen title) || Game.overlay(mc)) return;
+            var screen = Game.screen(mc);
+            if (screen == null || Game.overlay(mc)) return;
+            if (index == 0 ? !(screen instanceof TitleScreen) : !Files.exists(root.resolve("rejoin"))) return;
             connecting = true;
             String address = "127.0.0.1:" + port;
-            ConnectScreen.startConnecting(title, mc, ServerAddress.parseString(address),
+            ConnectScreen.startConnecting(screen, mc, ServerAddress.parseString(address),
                     new ServerData("Loopback", address, ServerData.Type.OTHER), false, null);
             return;
         }
         if (!joined) {
             if (!Elytraverse.remote(mc) || Game.screen(mc) != null || Game.overlay(mc)) return;
-            if (Elytraverse.available(mc) || Places.get(mc) != null) throw new AssertionError("Not opt-in");
+            if (Elytraverse.available(mc) || Places.get(mc) != null || Elytraverse.active != null)
+                throw new AssertionError("Not opt-in");
+            if (index > 0) {
+                // Reconnect only in this harness, after the server observed the logout.
+                if (mc.player.tickCount < 20) return;
+                report("rejoined", Map.of("last", Journal.Sample.capture(mc.player), "stock", stock(mc)));
+                joined = true;
+                return;
+            }
             var screen = new NavigationScreen(null, NavigationScreen.Page.STRATEGY);
             Game.open(mc, screen);
             toggle(screen, "strategy.server");
@@ -103,10 +117,6 @@ public final class DedicatedChecks implements ClientModInitializer {
                 throw new AssertionError("Cannot reload place");
             joined = true;
             report("ready", true);
-        }
-        if (Files.exists(root.resolve("stop"))) {
-            mc.stop();
-            return;
         }
         if (trial == null) {
             Path input = root.resolve(index + ".trial");
@@ -181,6 +191,7 @@ public final class DedicatedChecks implements ClientModInitializer {
         report("result", Map.of("reason", reason, "left", left, "last", last,
                 "stock", left ? -1 : stock(mc), "run", Elytraverse.lastDirectory.getFileName().toString()));
         System.out.println("DEDICATED " + trial.name + " " + reason + " disconnected=" + left);
+        if (left && trial.name.equals("divert-exit")) connecting = joined = false;
         trial = null;
         submitted = ignited = signalled = touched = false;
         index++;

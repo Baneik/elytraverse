@@ -47,9 +47,9 @@
 
 用 `-PflightTest -PflightAir` 验证推进中选点延后改道、撤回改道、无支撑时保留原航线、改道后的剩余额度与切槽恢复、主动接管后重新选点和零烟花续飞。用 `-PflightTest -PflightBatch=32101 -PflightCount=18` 单独运行自然地形随机批次，详见[评测方法](../../research/notes/evaluation.md)。
 
-## 26.2 原版独立服务端
+## 26.2 独立服务端
 
-使用 JDK 25 和 Python 3.13+。先构建一次 26.2，确保本地 Loom 缓存含原版服务端及依赖。脚本以离线 Gradle 构建隐藏的测试客户端，只在本机回环地址启动原版服务端。使用隔离的开发玩家，服务端关闭在线认证，每次运行都在 `platforms/fabric/mc-26.2/build/dedicated/` 下新建目录。请勿将该实例暴露到网络。
+使用 JDK 25 和 Python 3.13+。先构建一次 26.2，确保本地 Loom 缓存含原版服务端及依赖。脚本以离线 Gradle 构建隐藏的测试客户端，只在本机回环地址启动服务端，默认使用原版。使用隔离的开发玩家，服务端关闭在线认证，每次运行都在 `platforms/fabric/mc-26.2/build/dedicated/` 下新建目录。请勿将该实例暴露到网络。
 
 阅读并接受 [Minecraft EULA](https://www.minecraft.net/eula) 后才可传入 `--accept-eula`。它只在本次生成的服务端目录中写入确认。
 
@@ -63,6 +63,17 @@ python tools/verify_server.py --accept-eula --stall-at touch --stall-ms 600 --ca
 ```
 
 默认检查联机开关、地点保存、主手和副手点火、背包取用、备用鞘翅、空中改道、重新接手以及两种备降设置。备降用例在起飞后由服务端封闭通道。`divert-cancel` 在首次站稳后主动接管，确认复核结束之前不会断线。`divert-exit` 会断开连接，必须放在最后。额外的 `correction` 用服务端传送制造空中位置突变，检查立即交还控制且不暂停或退出。另可用 `damage` 注入 1 点撞墙伤害，验证接管和日志里的伤害类型。两项均需放在最后或单独运行。
+
+### Paper 和 Purpur
+
+从官方获取 [Paper 26.2 build 135](https://fill.papermc.io/v3/projects/paper/versions/26.2/builds/135) 或 [Purpur 26.2 build 2633](https://api.purpurmc.org/v2/purpur/26.2/2633)，分别保存为 `build/server-jars/paper-26.2-135.jar` 或 `build/server-jars/purpur-26.2-2633.jar`。脚本核对 SHA-256，使用已缓存的原版 JAR 启动，不安装第三方插件。
+
+```sh
+python tools/verify_server.py --accept-eula --server paper --rtt 125 --jitter 75
+python tools/verify_server.py --accept-eula --server purpur --rtt 125 --jitter 75
+```
+
+`divert-exit` 还会等服务端记录离线后，由测试客户端重新连接，检查实际落点、血量、装备、烟花余量和联机授权是否重置。正式安装包不会自动重连。
 
 ### 时序
 
@@ -79,6 +90,6 @@ python tools/verify_server.py --accept-eula --rtt 150 --jitter 150 --seed 202612
 
 `-PflightSites` 仅采样，无须预先飞行。批次目录位于 `platforms/fabric/mc-26.2/build/trials/`。`--natural` 读取所有具备起终点的记录，统一使用一级烟花。缺失起点或终点的记录无法复测。为了连续测试，随机航线关闭备降退出。未按坐标站稳的样本记作 `SETUP_FAILED`，保留失败并继续下一条。拒飞、接管和备降均不计为抵达。
 
-同一种子重新生成时，树木等局部障碍可能改变。可选的 `--terrain` 从同种子、已关闭的测试世界复制主世界区块文件，路径限定在该模块的 `build/` 下。可以使用采样世界或某次独立服的 `world/`。未保存的区块仍由服务端生成。不会复制玩家、背包或世界设置。
+同一种子重新生成时，树木等局部障碍可能改变。可选的 `--terrain` 从同种子、已关闭的测试世界复制主世界区块文件，路径限定在该模块的 `build/` 下。可以使用采样世界或某次独立服的 `world/`。未保存的区块仍由服务端生成。Paper 和 Purpur 还需要维度生成参数，脚本会一并复制 `world_gen_settings.dat`。不会复制玩家、背包或 `level.dat`。
 
 `console.log` 保留服务端位置、着地、血量、物品和离线事件。`client.log` 和 `game/logs/elytraverse/` 保留客户端日志。试飞只接收目标坐标，服务端数据仅用于准备和核对。若要保留测试证据，请保存整个批次目录。
