@@ -7,7 +7,9 @@ import math
 import os
 from pathlib import Path
 import queue
+import random
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -65,9 +67,22 @@ class Server:
         self.proc.stdin.write("\n".join(commands) + "\n")
         self.proc.stdin.flush()
 
-    def observe(self, path):
-        self.send("data get entity @p " + path)
-        return self.wait("has the following entity data: ").split("entity data: ", 1)[1]
+    def observe(self, *paths):
+        self.send(*("data get entity @p " + path for path in paths))
+        prefix = "has the following entity data: "
+        return [self.wait(prefix).split(prefix, 1)[1] for _ in paths]
+
+    def stall(self, milliseconds):
+        import psutil
+        # Only this run's child process is paused. The client and delay queue keep ticking.
+        child = psutil.Process(self.proc.pid)
+        start = time.monotonic()
+        child.suspend()
+        try:
+            time.sleep(milliseconds / 1000)
+        finally:
+            child.resume()
+        print("Server stall (ms)", round(1000 * (time.monotonic() - start)), flush=True)
 
     def stop(self):
         if self.proc.poll() is None:
@@ -78,29 +93,48 @@ class Server:
 class Delay:
     """Apply independent one-way queuing delays on the test loopback connection only."""
 
-    def __init__(self, port, rtt):
+    def __init__(self, port, rtt, jitter, seed):
         self.port = port
-        self.delay = rtt / 2000
+        rng = random.Random(seed)
+        self.delays = [rng.randint(rtt - jitter, rtt + jitter) / 2000 for _ in range(256)]
         self.loop = asyncio.new_event_loop()
         self.listener = self.loop.run_until_complete(
             asyncio.start_server(self.connect, "127.0.0.1", 0))
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
 
-    async def forward(self, reader, writer):
+    async def deliver(self, pending, writer):
+        # A later reduction in latency may bunch up bytes, never reorder a TCP stream.
+        while item := await pending.get():
+            at, block = item
+            wait = at - self.loop.time()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            writer.write(block)
+            await writer.drain()
+
+    async def forward(self, reader, writer, start):
+        pending = asyncio.Queue()
+        sender = asyncio.create_task(self.deliver(pending, writer))
         try:
             while block := await reader.read(65536):
-                # Schedule delivery without serializing the delay across consecutive reads.
-                self.loop.call_later(self.delay, writer.write, block)
-            await asyncio.sleep(self.delay)
+                if sender.done():
+                    break
+                now = self.loop.time()
+                slot = int((now - start) * 4) % len(self.delays)
+                pending.put_nowait((now + self.delays[slot], block))
+            pending.put_nowait(None)
+            await sender
         except ConnectionError:
             pass
         finally:
+            sender.cancel()
             writer.close()
 
     async def connect(self, client, outgoing):
         incoming, server = await asyncio.open_connection("127.0.0.1", self.port)
-        await asyncio.gather(self.forward(client, server), self.forward(incoming, outgoing))
+        start = self.loop.time()
+        await asyncio.gather(self.forward(client, server, start), self.forward(incoming, outgoing, start))
 
     def close(self):
         self.loop.call_soon_threadsafe(self.loop.stop)
@@ -128,6 +162,24 @@ def natural_trials(path):
     if not flights:
         raise ValueError("No complete site pairs")
     return seed, flights
+
+
+def copy_regions(world, target):
+    # A freshly generated canopy can differ even at the same seed. Only copy
+    # the generated terrain from a finished test, never the player or level data.
+    relative = Path("dimensions/minecraft/overworld/region")
+    source = (world / relative).resolve(strict=True)
+    if not source.is_relative_to((FABRIC / "build").resolve()):
+        raise ValueError("Use an isolated 26.2 test world under the module build directory")
+    dest = target / relative
+    dest.mkdir(parents=True)
+    files = [p for p in source.iterdir() if re.fullmatch(r"r\.-?\d+\.-?\d+\.mca", p.name)
+             and not p.is_symlink() and p.is_file()]
+    if not files:
+        raise ValueError("No region files in the test world")
+    for p in files:
+        shutil.copyfile(p, dest / p.name)
+    print("Copied", len(files), "region files from", world, flush=True)
 
 
 def setup(server, name, index, sites):
@@ -159,20 +211,20 @@ def setup(server, name, index, sites):
     time.sleep(.7)
     server.send(teleport, f"say ready-{index}")
     server.wait(f"ready-{index}")
-    return dict(name=name, start=origin, goal=goal, stock=stock, wings=wings, logout=name != "divert")
+    return dict(name=name, start=origin, goal=goal, stock=stock, wings=wings,
+                logout=sites is None and name != "divert")
 
 
 def server_sample(server):
-    position = json.loads(server.observe("Pos").replace("d", ""))
-    inventory = server.observe("Inventory")
-    equipment = server.observe("equipment")
-    hp = float(server.observe("Health").rstrip("f"))
-    grounded = server.observe("OnGround") in ("1b", "true")
+    pos, inventory, equipment, health, ground = server.observe("Pos", "Inventory", "equipment", "Health", "OnGround")
+    position = json.loads(pos.replace("d", ""))
+    hp = float(health.rstrip("f"))
+    grounded = ground in ("1b", "true")
     print("Server", position, hp, grounded, inventory, equipment, flush=True)
     return position, hp, grounded, inventory, equipment
 
 
-def run(server, client, game, cases):
+def run(server, client, game, cases, args):
     def wait(path, seconds):
         until = time.monotonic() + seconds
         while not path.exists():
@@ -188,9 +240,13 @@ def run(server, client, game, cases):
     for i, name in enumerate(cases):
         print("Starting", name, flush=True)
         trial = setup(server, name, i, cases[name])
+        trial["watchIgnition"] = args.stall_ms > 0 and args.stall_at == "ignition"
         tmp = game / "order.tmp"
         tmp.write_text(json.dumps(trial))
         tmp.rename(game / f"{i}.trial")
+        if args.stall_ms and args.stall_at != "touch":
+            wait(game / f"{i}.{args.stall_at}", 40)
+            server.stall(args.stall_ms)
         if name == "correction":
             wait(game / f"{i}.air", 40)
             server.send("execute as @p at @s run tp @s ~12 ~ ~")
@@ -202,13 +258,21 @@ def run(server, client, game, cases):
         if name == "divert-exit":
             for _ in range(500):
                 if (game / f"{i}.touch").exists():
-                    time.sleep(.4)
+                    if args.stall_at == "touch":
+                        server.stall(args.stall_ms)
+                        time.sleep(.2)
+                    else:
+                        time.sleep(.4)
                     sample = server_sample(server)
                     break
                 if (game / f"{i}.result").exists():
                     break
                 time.sleep(.05)
         result = wait(game / f"{i}.result", 120)
+        if result["reason"] == "SETUP_FAILED":
+            print(name, "SETUP_FAILED", result["last"]["p"], flush=True)
+            errors.append(name + ": setup")
+            continue
         summary = wait(game / "logs/elytraverse" / result["run"] / "summary.json", 12)
         expected = "DIVERTED" if name.startswith("divert") else "SUCCESS"
         if name == "divert-cancel":
@@ -238,6 +302,11 @@ def run(server, client, game, cases):
         else:
             sample = server_sample(server)
         pos, hp, grounded, inventory, equipment = sample
+        if result["reason"] == "SUCCESS" and name not in ("redirect", "resume"):
+            goal = trial["goal"]
+            if (math.hypot(pos[0] - goal["x"] - .5, pos[2] - goal["z"] - .5) > .6
+                    or abs(pos[1] - goal["y"]) > .001):
+                errors.append(name + ": missed destination")
         remaining = trial["stock"] - summary["ignitions"]
         if name in ("redirect", "resume"):
             previous = wait(game / f"{i}.air", 1)["run"]
@@ -252,7 +321,10 @@ def run(server, client, game, cases):
         stock = equipment if name == "offhand" else inventory
         if not re.search(r'count: %d, (?:Slot: -?\d+b, )?id: "minecraft:firework_rocket"' % remaining, stock):
             errors.append(name + ": server rocket stock")
-        if f'"minecraft:damage": {432 - p["wings"]}' not in equipment:
+        # Undamaged wings have no damage component in vanilla entity data.
+        damage = re.search(r'"minecraft:damage": (\d+)', equipment)
+        if ('id: "minecraft:elytra"' not in equipment
+                or int(damage[1] if damage else 0) != 432 - p["wings"]):
             errors.append(name + ": server chest")
         if name == "swap" and not 5 < p["wings"] <= 84:
             errors.append(name + ": wings")
@@ -267,10 +339,29 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--cases", nargs="+", default=checks, choices=checks + ["correction"])
     source.add_argument("--natural", type=Path, help="Use site pairs from a 26.2 batch.jsonl")
+    parser.add_argument("--terrain", type=Path, help="Reuse terrain from an isolated test world with the same seed")
     parser.add_argument("--rtt", type=int, default=0, help="Added round trip delay in ms (0..300)")
+    parser.add_argument("--jitter", type=int, default=0, help="Vary RTT by up to +/- N ms every 250 ms")
+    parser.add_argument("--seed", type=int, default=1, help="Delay schedule seed")
+    parser.add_argument("--tps", type=int, default=20, help="Vanilla tick rate (10..20)")
+    parser.add_argument("--stall-ms", type=int, default=0, help="Pause the isolated server once per flight (0..750 ms)")
+    parser.add_argument("--stall-at", choices=["ignition", "air", "touch"], default="ignition")
     args = parser.parse_args()
-    if not 0 <= args.rtt <= 300:
-        parser.error("RTT must be between 0 and 300 ms")
+    if not 0 <= args.jitter <= args.rtt <= 300 - args.jitter:
+        parser.error("The full RTT range must be between 0 and 300 ms")
+    if not 10 <= args.tps <= 20:
+        parser.error("TPS must be between 10 and 20")
+    if args.terrain and not args.natural:
+        parser.error("--terrain requires --natural")
+    if not 0 <= args.stall_ms <= 750 or (args.stall_at != "ignition" and not args.stall_ms):
+        parser.error("Choose a stall between 1 and 750 ms")
+    if args.stall_ms:
+        if args.natural or (args.stall_at == "touch" and args.cases != ["divert-exit"]):
+            parser.error("Stalls require scripted flights, touch requires --cases divert-exit")
+        try:
+            import psutil
+        except ImportError:
+            parser.error("--stall-ms requires psutil")
     if len(set(args.cases)) != len(args.cases):
         parser.error("Choose each case once")
     seed, cases = natural_trials(args.natural) if args.natural else (None, dict.fromkeys(args.cases))
@@ -282,21 +373,28 @@ def main():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-        delay = Delay(port, args.rtt) if args.rtt else None
+        delay = Delay(port, args.rtt, args.jitter, args.seed) if args.rtt else None
     client_port = delay.listener.sockets[0].getsockname()[1] if delay else port
     root = FABRIC / "build/dedicated" / str(client_port)
     root.mkdir(parents=True)
     print(root, flush=True)
+    print("RTT", args.rtt, "+/-", args.jitter, "ms seed", args.seed, "TPS", args.tps,
+          "world", seed, "cases", len(cases), "stall", args.stall_ms, args.stall_at, flush=True)
+    if args.terrain:
+        copy_regions(args.terrain, root / "world")
     server = Server(root, port, seed)
     game = root / "game"
     try:
         server.wait("Done (", 150)
+        if args.tps != 20:
+            server.send(f"tick rate {args.tps}")
+            print(server.wait(f"Set the target tick rate to {args.tps}"), flush=True)
         wrapper = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
         with (root / "client.log").open("wb") as log:
             client = start([str(wrapper), "--offline", "--max-workers=3", "-Pmc=26.2", "-PflightTest",
                             f"-PflightServer={client_port}", ":fabric-26.2:runClient"], ROOT, stdout=log)
             try:
-                errors = run(server, client, game, cases)
+                errors = run(server, client, game, cases, args)
             finally:
                 if game.exists():
                     (game / "stop").touch()

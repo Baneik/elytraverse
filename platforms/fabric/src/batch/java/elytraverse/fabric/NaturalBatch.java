@@ -34,6 +34,7 @@ public final class NaturalBatch implements ClientModInitializer {
     private final int first = Integer.getInteger("elytraverse.first");
     private final int count = Integer.getInteger("elytraverse.count");
     private final Integer stall = Integer.getInteger("elytraverse.stall");
+    private final boolean sitesOnly = Boolean.getBoolean("elytraverse.sitesOnly");
     private boolean stalled;
     private final int[] wings = Arrays.stream(System.getProperty("elytraverse.wings", "432").split(","))
             .mapToInt(Integer::parseInt).toArray();
@@ -151,7 +152,7 @@ public final class NaturalBatch implements ClientModInitializer {
                         start.x + (int) Math.round(Math.sin(a) * t.distance),
                         start.z + (int) Math.round(Math.cos(a) * t.distance),
                         t.goalGround);
-        if (goal != null) {
+        if (!sitesOnly && goal != null) {
             // An interrupted sample may still have a rocket attached at the reset.
             for (var entity : w.getAllEntities())
                 if (entity instanceof FireworkRocketEntity rocket && rocket.getOwner() == p)
@@ -253,6 +254,10 @@ public final class NaturalBatch implements ClientModInitializer {
             write(Map.of("id", trial.id, "sites", pair));
             if (pair.goal == null) {
                 finish(mc, pair.start == null ? "NO_START" : "NO_GOAL");
+                return;
+            }
+            if (sitesOnly) {
+                finish(mc, "SAMPLED");
                 return;
             }
             age = 0;

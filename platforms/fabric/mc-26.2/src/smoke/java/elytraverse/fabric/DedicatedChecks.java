@@ -13,6 +13,7 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Items;
 
 import static elytraverse.fabric.Messages.tr;
@@ -26,13 +27,13 @@ import java.util.Map;
 /** The external vanilla process owns setup. Only ordinary client observations reach the pilot. */
 public final class DedicatedChecks implements ClientModInitializer {
     private record Site(int x, int y, int z) {}
-    private record Trial(String name, Site start, Site goal, int wings, int stock, boolean logout) {}
+    private record Trial(String name, Site start, Site goal, int wings, int stock, boolean logout, boolean watchIgnition) {}
 
     private final int port = Integer.getInteger("elytraverse.testPort");
     private final Path root = FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize();
     private final Gson json = new Gson();
     private Trial trial;
-    private boolean connecting, joined, submitted, signalled, touched, manual;
+    private boolean connecting, joined, submitted, ignited, signalled, touched, manual;
     private int age, settle, ended, index;
     private Journal.Sample last;
 
@@ -116,6 +117,15 @@ public final class DedicatedChecks implements ClientModInitializer {
         if (mc.isPaused() || Game.screen(mc) instanceof PauseScreen) throw new AssertionError("Paused a remote session");
         if (mc.player != null) last = Journal.Sample.capture(mc.player);
         if (!submitted) {
+            // A second world generation can change the sampled canopy. Keep
+            // the original coordinates and report a setup failure separately.
+            if (trial.name.startsWith("natural-") && age == 120) {
+                report("result", Map.of("reason", "SETUP_FAILED", "last", last));
+                trial = null;
+                index++;
+                age = settle = 0;
+                return;
+            }
             if (!Elytraverse.available(mc) || Game.screen(mc) != null || Game.overlay(mc)
                     || !mc.player.onGround() || mc.player.isFallFlying()
                     || mc.player.distanceToSqr(trial.start.x + .5, trial.start.y, trial.start.z + .5) > 1e-6
@@ -124,13 +134,25 @@ public final class DedicatedChecks implements ClientModInitializer {
                 return;
             }
             if (++settle < 35) return;
+            if (trial.name.startsWith("natural-")) {
+                var feet = new BlockPos(trial.start.x, trial.start.y, trial.start.z);
+                report("site", Map.of("feet", mc.level.getBlockState(feet).toString(),
+                        "head", mc.level.getBlockState(feet.above()).toString(),
+                        "floor", mc.level.getBlockState(feet.below()).toString()));
+            }
             Settings.INSTANCE.disconnectOnDiversion = trial.logout;
             Elytraverse.depart(mc, new Place(trial.name, trial.goal.x, trial.goal.y, trial.goal.z, 0, null));
             submitted = true;
             age = 0;
             return;
         }
-        if (!signalled && last.gliding() && last.p().z() - trial.start.z > 6) {
+        var active = Elytraverse.active;
+        if (trial.watchIgnition && !ignited && active != null && active.flying() && active.current().requested() > 0) {
+            report("ignition", last);
+            ignited = true;
+        }
+        if (!signalled && last.gliding()
+                && Math.hypot(last.p().x() - trial.start.x - .5, last.p().z() - trial.start.z - .5) > 6) {
             report("air", Map.of("run", Elytraverse.lastDirectory.getFileName().toString(), "last", last));
             if (trial.name.equals("redirect"))
                 Elytraverse.choose(mc, new Place("New", 40, trial.start.y, 160, 0, null), Elytraverse.active);
@@ -146,7 +168,7 @@ public final class DedicatedChecks implements ClientModInitializer {
             Elytraverse.depart(mc, new Place("Resume", 40, trial.start.y, 160, 0, null));
             manual = false;
         }
-        var active = Elytraverse.active;
+        active = Elytraverse.active;
         if (!touched && active != null && active.diverting() && active.standing()) {
             report("touch", last);
             touched = true;
@@ -160,7 +182,7 @@ public final class DedicatedChecks implements ClientModInitializer {
                 "stock", left ? -1 : stock(mc), "run", Elytraverse.lastDirectory.getFileName().toString()));
         System.out.println("DEDICATED " + trial.name + " " + reason + " disconnected=" + left);
         trial = null;
-        submitted = signalled = touched = false;
+        submitted = ignited = signalled = touched = false;
         index++;
         age = settle = ended = 0;
     }

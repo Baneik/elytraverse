@@ -63,6 +63,8 @@ def batch = project.findProperty('flightBatch')
 def endurance = project.hasProperty('flightEndurance')
 if (endurance && !flightTest) throw new GradleException('flightEndurance requires -PflightTest')
 if (batch != null && !flightTest) throw new GradleException('flightBatch requires -PflightTest')
+if (project.hasProperty('flightSites') && batch == null)
+    throw new GradleException('flightSites requires -PflightBatch=<seed>')
 def modVersion = project.version.toString()
 processResources {
     inputs.property 'game', mc
@@ -127,6 +129,7 @@ if (flightTest) {
         directory = "build/trials/${worldSeed}-${first}-${UUID.randomUUID()}"
         loom.runs.client {
             vmArg "-Delytraverse.batch=${worldSeed}"
+            if (project.hasProperty('flightSites')) vmArg '-Delytraverse.sitesOnly=true'
             if (project.hasProperty('flightStall')) {
                 def stall = Integer.parseInt(project.flightStall.toString())
                 if (stall < 0 || stall > 1000) throw new GradleException('flightStall expects 0..1000 ms')
