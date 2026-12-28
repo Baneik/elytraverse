@@ -92,6 +92,10 @@ final class Corridor {
         return end == End.FRONTIER && path.getLast().add(p.scale(-1)).horizontal() < distance;
     }
 
+    boolean retreats(Vec p, Vec goal) {
+        return end == End.LANDING && length(ahead(p, false).add(goal.scale(-1))) > length(p.add(goal.scale(-1)));
+    }
+
     boolean refresh(Vec p, boolean finalVisible) {
         return end == End.FRONTIER && finalVisible || nearFrontier(p, REFRESH)
                 || length(ahead(p, false).add(p.scale(-1))) > LOOK + 3;

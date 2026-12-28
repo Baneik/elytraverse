@@ -380,12 +380,13 @@ final class CruiseChecks {
         require(new Cruise(input, map, 1).decide(false).command() == null, "short narrow frontier");
     }
 
-    private enum Tunnel { CONTINUOUS, HAZARDOUS, OPEN_ENDS }
+    private enum Tunnel { CONTINUOUS, HAZARDOUS, OPEN_ENDS, ROLLING }
 
     // The passage closes after the launch proof. The last request must
     // stay unissued even when the entire approach floor is hazardous.
     private static void rocketReserve(int delay, int burn, Tunnel tunnel, boolean close) {
-        boolean finite = tunnel == Tunnel.OPEN_ENDS;
+        boolean rolling = tunnel == Tunnel.ROLLING;
+        boolean finite = rolling || tunnel == Tunnel.OPEN_ENDS;
         boolean hazard = tunnel == Tunnel.HAZARDOUS;
         var input = Scenario.parseTask("""
                 flight 1
@@ -396,7 +397,9 @@ final class CruiseChecks {
                 limits 1200 2 0.35 0.2
                 """);
         boolean[] closed = {false};
+        int[] edge = {144};
         var map = new Terrain(input.known(), c -> {
+            if (rolling && c.z() >= edge[0]) return Block.UNKNOWN;
             // With open ends, geometry alone can still suggest a long detour.
             if (finite && (Math.abs(c.x()) > 10 || c.z() < -12 || c.z() > 162 || c.y() < 199 || c.y() > 212))
                 return Block.AIR;
@@ -411,6 +414,8 @@ final class CruiseChecks {
         var f = sim.initial();
         int fire = -100;
         while (f.result() == Replay.Result.RUNNING) {
+            // The pad becomes visible on approach, then unloads during a retreat.
+            edge[0] = ((int) Math.floor(f.position().z() / 16) + 9) * 16;
             if (f.tick() == 8) closed[0] = close;
             var d = pilot.decide(delay % 2 == 1);
             if (d.command() == null || pilot.seekAlternate()) {
@@ -601,6 +606,9 @@ final class CruiseChecks {
             rocketReserve(5, 31, Tunnel.OPEN_ENDS, close);
             rocketReserve(7, 32, Tunnel.OPEN_ENDS, close);
             rocketReserve(1, 34, Tunnel.OPEN_ENDS, close);
+            rocketReserve(1, 20, Tunnel.ROLLING, close);
+            rocketReserve(3, 27, Tunnel.ROLLING, close);
+            rocketReserve(7, 34, Tunnel.ROLLING, close);
         }
         brakingReserve(2.2, 0);
         brakingReserve(2.6, 1);

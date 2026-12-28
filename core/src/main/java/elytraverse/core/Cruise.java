@@ -1380,9 +1380,16 @@ public final class Cruise {
         nextForecast = frame.tick() + 2 * HORIZON;
         forecastWork = 0;
         var view = map.snapshot();
-        var ahead = forecast(view, null, d.command(), last, true, 0);
-        if (!ignite && ahead == Outlook.SLIDING && !brakeEarly) {
-            // One sliding candidate is common, even on a successful approach.
+        // A newly loaded route can turn back out of sight of the destination.
+        // While it is still visible, check whether the last rocket can finish
+        // that detour. Keep the local command if no safe diversion exists.
+        boolean retreat = reserve && extending && corridor != null && (rolling || last)
+                && corridor.retreats(frame.position(), task.target().center());
+        var ahead = forecast(view, null, d.command(), last || retreat, true, 0);
+        if (retreat && ahead != Outlook.LANDING) {
+            ahead = forecast(view, null, d.command(), true, false, BURN_SPREAD);
+            seekAlternate = ahead != Outlook.LANDING;
+        } else if (!ignite && ahead == Outlook.SLIDING && !brakeEarly) {
             // Only demand earlier braking if the closed-loop glide also fails.
             brakeEarly = true;
             forecastWork += d.work();
@@ -1391,7 +1398,7 @@ public final class Cruise {
                     && d.command().actions().contains(IGNITE);
             if (last) ahead = forecast(view, null, d.command(), true, true, 0);
         }
-        if ((last || rolling) && ahead == Outlook.BLOCKED) {
+        if (!seekAlternate && (last || rolling) && ahead == Outlook.BLOCKED) {
             d = reconsider(d, preview, view, last);
         }
         return new Decision(d.status(), d.command(), d.preview(), d.work() + forecastWork,
