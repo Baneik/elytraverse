@@ -24,7 +24,7 @@ Build with **JDK 25** and the included Gradle 9.8.0 wrapper. Run `./gradlew buil
 | Windows PowerShell | `.\gradlew.bat "-Pmc=1.21.1" build` | `.\gradlew.bat "-Pmc=1.21.1" -PcoreOnly check` |
 | Linux / macOS | `./gradlew -Pmc=26.4.1 build` | `./gradlew -Pmc=26.4.1 -PcoreOnly check` |
 
-只安装 `platforms/fabric/mc-<版本>/build/libs/elytraverse-0.3.0+mc<版本>-fabric.jar`。它已经包含规划核心和通用客户端。1.21 系列需要重映射，开发用 JAR 无法直接安装。不要同时加载其他版本或旧的 Elytra Lab。
+只安装 `platforms/fabric/mc-<版本>/build/libs/elytraverse-0.3.1+mc<版本>-fabric.jar`。它已经包含规划核心和通用客户端。1.21 系列需要重映射，开发用 JAR 无法直接安装。不要同时加载其他版本或旧的 Elytra Lab。
 
 ## 检查范围
 
@@ -35,5 +35,5 @@ Build with **JDK 25** and the included Gradle 9.8.0 wrapper. Run `./gradlew buil
 
 ```sh
 python -m unittest discover -s tools/analysis -p "test_*.py"
-python tools/verify_baseline.py platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0+mc26.2-fabric.jar
+python tools/verify_baseline.py platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.1+mc26.2-fabric.jar
 ```

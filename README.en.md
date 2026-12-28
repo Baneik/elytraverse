@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Pick a landing spot. Let your Elytra take you home.</strong><br>
-  Minecraft Java 1.21.1 / 1.21.11 / 26.2 / 26.3 / 26.4 / 26.4.1　·　Fabric　·　Single-player and 26.2 multiplayer
+  Minecraft Java 1.21.1 / 1.21.11 / 26.2 / 26.3 / 26.4 / 26.4.1　·　Fabric　·　Single-player and multiplayer
 </p>
 
 <p align="center">
@@ -30,9 +30,9 @@ Install [Fabric](https://fabricmc.net/use/installer/) for your Minecraft Java ve
 
 > **Automated flight carries a risk of crashes, injury and lost items.** The planner has limited time to check loaded terrain and cannot guarantee a safe landing. Take off with clear space overhead and ahead, away from lava and cliffs. Pick a wide, visible landing spot for your first flight. Flights consume rockets and wing durability. Stay at your computer and be ready to take over.
 
-All six builds support single-player worlds closed to LAN.
+All six builds support single-player worlds closed to LAN and regular multiplayer servers. Realms and LAN hosting are unsupported.
 
-**Multiplayer on 26.2** · Install the mod on your client only. On servers that allow automated flight, open **G → Flight → Server flight** each time you connect. **Exit on diversion** optionally disconnects after a confirmed alternate landing. It defaults to off. The server keeps running during menus and emergencies. Stay ready to take over.
+**Multiplayer** · Install the mod on your client only. On servers that allow automated flight, open **G → Flight → Server flight** each time you connect. **Exit on diversion** optionally disconnects after a confirmed alternate landing. It defaults to off. The server keeps running during menus and emergencies. Stay ready to take over.
 
 ### Beyond the horizon
 
