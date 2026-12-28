@@ -1,0 +1,167 @@
+package elytraverse.fabric;
+
+import com.google.gson.Gson;
+import elytraverse.client.Place;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.world.item.Items;
+
+import static elytraverse.fabric.Messages.tr;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+
+/** The external vanilla process owns setup. Only ordinary client observations reach the pilot. */
+public final class DedicatedChecks implements ClientModInitializer {
+    private record Site(int x, int y, int z) {}
+    private record Trial(String name, Site start, Site goal, int wings, int stock, boolean logout) {}
+
+    private final int port = Integer.getInteger("elytraverse.testPort");
+    private final Path root = FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize();
+    private final Gson json = new Gson();
+    private Trial trial;
+    private boolean connecting, joined, submitted, signalled, touched, manual;
+    private int age, settle, ended, index;
+    private Journal.Sample last;
+
+    @Override
+    public void onInitializeClient() {
+        if (!root.endsWith(Path.of("dedicated", Integer.toString(port), "game")))
+            throw new IllegalStateException("Wrong dedicated test directory");
+        Settings.INSTANCE.diagnostics = Settings.INSTANCE.batch = true;
+        Settings.INSTANCE.delay = 10;
+        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            try {
+                tick(mc);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+    }
+
+    private void report(String stage, Object data) throws IOException {
+        Path temp = root.resolve("staging.tmp");
+        Files.writeString(temp, json.toJson(data));
+        Files.move(temp, root.resolve(index + "." + stage));
+    }
+
+    private int stock(Minecraft mc) {
+        var inv = mc.player.getInventory();
+        int count = 0;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            var item = inv.getItem(i);
+            if (item.is(Items.FIREWORK_ROCKET) && Controls.level(item) == 1) count += item.getCount();
+        }
+        return count;
+    }
+
+    private void toggle(NavigationScreen screen, String key) {
+        String label = tr(key, tr("common.off"));
+        screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                .filter(b -> b.active && b.getMessage().getString().equals(label)).findFirst()
+                .orElseThrow().onPress(new KeyEvent(257, 0, 0));
+    }
+
+    private void tick(Minecraft mc) throws IOException {
+        if (++age > (submitted ? 2100 : 600))
+            throw new IllegalStateException("Stalled at " + index + " screen="
+                    + Game.screen(mc) + " last=" + last);
+        if (!connecting) {
+            if (!(Game.screen(mc) instanceof TitleScreen title) || Game.overlay(mc)) return;
+            connecting = true;
+            String address = "127.0.0.1:" + port;
+            ConnectScreen.startConnecting(title, mc, ServerAddress.parseString(address),
+                    new ServerData("Loopback", address, ServerData.Type.OTHER), false, null);
+            return;
+        }
+        if (!joined) {
+            if (!Elytraverse.remote(mc) || Game.screen(mc) != null || Game.overlay(mc)) return;
+            if (Elytraverse.available(mc) || Places.get(mc) != null) throw new AssertionError("Not opt-in");
+            var screen = new NavigationScreen(null, NavigationScreen.Page.STRATEGY);
+            Game.open(mc, screen);
+            toggle(screen, "strategy.server");
+            toggle(screen, "strategy.logout");
+            screen.onClose();
+            if (!Settings.load().disconnectOnDiversion) throw new AssertionError("Exit setting not saved");
+            var test = new Place("Test", 0, 80, 0, 0, null);
+            if (!Places.get(mc).replace(null, test)) throw new AssertionError("Cannot save place");
+            Places.reset();
+            if (!Places.get(mc).ordered().equals(java.util.List.of(test)))
+                throw new AssertionError("Cannot reload place");
+            joined = true;
+            report("ready", true);
+        }
+        if (Files.exists(root.resolve("stop"))) {
+            mc.stop();
+            return;
+        }
+        if (trial == null) {
+            Path input = root.resolve(index + ".trial");
+            if (!Files.exists(input)) return;
+            trial = json.fromJson(Files.readString(input), Trial.class);
+            age = 0;
+        }
+        if (mc.isPaused() || Game.screen(mc) instanceof PauseScreen) throw new AssertionError("Paused a remote session");
+        if (mc.player != null) last = Journal.Sample.capture(mc.player);
+        if (!submitted) {
+            if (!Elytraverse.available(mc) || Game.screen(mc) != null || Game.overlay(mc)
+                    || !mc.player.onGround() || mc.player.isFallFlying()
+                    || mc.player.distanceToSqr(trial.start.x + .5, trial.start.y, trial.start.z + .5) > 1e-6
+                    || stock(mc) != trial.stock || Controls.wings(mc.player) != trial.wings) {
+                settle = 0;
+                return;
+            }
+            if (++settle < 35) return;
+            Settings.INSTANCE.disconnectOnDiversion = trial.logout;
+            Elytraverse.depart(mc, new Place(trial.name, trial.goal.x, trial.goal.y, trial.goal.z, 0, null));
+            submitted = true;
+            age = 0;
+            return;
+        }
+        if (!signalled && last.gliding() && last.p().z() - trial.start.z > 6) {
+            report("air", Map.of("run", Elytraverse.lastDirectory.getFileName().toString(), "last", last));
+            if (trial.name.equals("redirect"))
+                Elytraverse.choose(mc, new Place("New", 40, trial.start.y, 160, 0, null), Elytraverse.active);
+            if (trial.name.equals("resume")) {
+                Elytraverse.stop("CANCELLED");
+                manual = true;
+            }
+            signalled = true;
+        }
+        if (manual) {
+            if (!Elytraverse.available(mc) || !last.gliding()) throw new AssertionError("Lost manual glide");
+            if (!GlideWatch.ready(mc.player)) return;
+            Elytraverse.depart(mc, new Place("Resume", 40, trial.start.y, 160, 0, null));
+            manual = false;
+        }
+        var active = Elytraverse.active;
+        if (!touched && active != null && active.diverting() && active.standing()) {
+            report("touch", last);
+            touched = true;
+            if (trial.name.equals("divert-cancel")) Elytraverse.stop("CANCELLED");
+        }
+        String reason = Elytraverse.lastResult;
+        if (reason == null) return;
+        if (++ended < 12) return;
+        boolean left = mc.level == null && mc.getConnection() == null;
+        report("result", Map.of("reason", reason, "left", left, "last", last,
+                "stock", left ? -1 : stock(mc), "run", Elytraverse.lastDirectory.getFileName().toString()));
+        System.out.println("DEDICATED " + trial.name + " " + reason + " disconnected=" + left);
+        trial = null;
+        submitted = signalled = touched = false;
+        index++;
+        age = settle = ended = 0;
+    }
+}

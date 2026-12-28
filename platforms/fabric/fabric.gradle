@@ -50,6 +50,10 @@ tasks.named('jar') {
 
 def flightTest = project.hasProperty('flightTest')
 def navigation = project.hasProperty('flightUi')
+def serverPort = project.findProperty('flightServer')?.toString()?.toInteger()
+if (serverPort != null && (!flightTest || mc != '26.2' || !(serverPort in 1024..65535)
+        || navigation || project.hasProperty('flightBatch') || project.hasProperty('flightEndurance')))
+    throw new GradleException('flightServer needs 26.2, flightTest and a dedicated test port')
 def dataVersion = project.worldVersion
 def sdl = !remap && mc != '26.2'
 def isolation = ['HiddenClientMixin', 'TestInputMixin']
@@ -66,6 +70,7 @@ processResources {
     inputs.property 'version', modVersion
     inputs.property 'flightTest', flightTest
     inputs.property 'realtime', batch != null
+    inputs.property 'dedicated', serverPort != null
     inputs.property 'navigation', navigation
     doLast {
         def metadata = new File(destinationDir, 'fabric.mod.json')
@@ -80,7 +85,8 @@ processResources {
         mixins.compatibilityLevel = "JAVA_$javaLevel"
         if (flightTest) {
             if (remap && navigation) mod.entrypoints.client << 'elytraverse.fabric.LegacyInputChecks'
-            if (batch != null) mod.entrypoints.client << 'elytraverse.fabric.NaturalBatch'
+            if (serverPort != null) mod.entrypoints.client << 'elytraverse.fabric.DedicatedChecks'
+            else if (batch != null) mod.entrypoints.client << 'elytraverse.fabric.NaturalBatch'
             else mod.entrypoints['fabric-client-gametest'] = ['elytraverse.fabric.FlightSmoke']
             mixins.client += isolation
         }
@@ -140,6 +146,10 @@ if (flightTest) {
             vmArg '-Delytraverse.wings=' + wings.split(',').collect { Integer.parseInt(it) }.join(',')
         }
     }
+    if (serverPort != null) {
+        directory = "build/dedicated/${serverPort}/game"
+        loom.runs.client { vmArg "-Delytraverse.testPort=${serverPort}" }
+    }
     sourceSets.main.java.srcDir 'src/smoke/java'
     if (!remap) sourceSets.main.java.srcDir '../src/smoke/java'
     if (remap) sourceSets.main.java.srcDir '../src/legacyTest/java'
@@ -158,7 +168,7 @@ if (flightTest) {
     loom.runs.client {
         runDir directory
         environmentVariable 'ALSOFT_DRIVERS', 'null'
-        if (batch != null) return
+        if (batch != null || serverPort != null) return
         vmArg '-Dfabric.client.gametest'
         vmArg '-Dfabric.client.gametest.modid=elytraverse'
         vmArg '-Dfabric.client.gametest.testModResourcesPath=' + file(directory)
@@ -209,7 +219,7 @@ if (flightTest) {
                 throw new GradleException('Missing test isolation')
             def root = file(directory)
             root.mkdirs()
-            if (batch != null || endurance) {
+            if (batch != null || endurance || serverPort != null) {
                 if (new File(root, 'saves').exists()) throw new GradleException('Expected a fresh test directory')
                 println "Elytraverse ${endurance ? 'endurance' : 'batch'} directory ${root.name}"
             }
@@ -218,10 +228,10 @@ if (flightTest) {
             def options = ["version:$dataVersion", 'onboardAccessibility:false', 'pauseOnLostFocus:false',
                            'fullscreen:false', 'soundCategory_master:0.0']
             if (language != null) options += "lang:$language"
-            if (batch != null || endurance) {
+            if (batch != null || endurance || serverPort != null) {
                 options += ['tutorialStep:none', 'renderDistance:7', 'simulationDistance:7', 'maxFps:60']
             }
-            if (sdl || language != null || batch != null || endurance)
+            if (sdl || language != null || batch != null || endurance || serverPort != null)
                 new File(root, 'options.txt').setText(options.join('\n') + '\n', 'UTF-8')
         }
     }

@@ -46,3 +46,22 @@
 测试客户端默认开启开发诊断。交互测试还会切到日常模式，验证结束前不创建记录目录、成功只写摘要、模拟日志故障后正常落地、点击复制绝对目录，以及普通模式下显式录制使用详细记录。`:client:clientChecks` 在独立临时目录中验证条数、总字节和单航段写入限制，以及对旧数据、额外文件和子目录的保护。
 
 用 `-PflightTest -PflightAir` 验证推进中选点延后改道、撤回改道、无支撑时保留原航线、改道后的剩余额度与切槽恢复、主动接管后重新选点和零烟花续飞。用 `-PflightTest -PflightBatch=32101 -PflightCount=18` 单独运行自然地形随机批次，详见[评测方法](../../research/notes/evaluation.md)。
+
+## 26.2 原版独立服务端
+
+使用 JDK 25 和 Python 3.13+。先构建一次 26.2，确保本地 Loom 缓存含原版服务端及依赖。脚本以离线 Gradle 构建隐藏的测试客户端，只在本机回环地址启动原版服务端。使用隔离的开发玩家，服务端关闭在线认证，每次运行都在 `platforms/fabric/mc-26.2/build/dedicated/` 下新建目录。请勿将该实例暴露到网络。
+
+阅读并接受 [Minecraft EULA](https://www.minecraft.net/eula) 后才可传入 `--accept-eula`。它只在本次生成的服务端目录中写入确认。
+
+```sh
+python tools/verify_server.py --accept-eula
+python tools/verify_server.py --accept-eula --rtt 100 --cases main pack divert-exit
+python tools/verify_server.py --accept-eula --rtt 200 --cases correction
+python tools/verify_server.py --accept-eula --natural <batch.jsonl>
+```
+
+默认检查联机开关、地点保存、主手和副手点火、背包取用、备用鞘翅、空中改道、重新接手以及两种备降设置。备降用例在起飞后由服务端封闭通道。`divert-cancel` 在首次站稳后主动接管，确认复核结束之前不会断线。`divert-exit` 会断开连接，必须放在最后。额外的 `correction` 用服务端传送制造空中位置突变，检查立即交还控制且不暂停或退出。该项需放在最后或单独运行。
+
+`--rtt` 在本机两个方向各增加一半指定时延，范围 0 到 300 毫秒，不模拟丢包或服务端卡顿。`--natural` 读取 26.2 自然批次的种子和所有完整起终点，统一使用一级烟花，在原版独立服重新生成世界。没有起点或终点的行无法复测。两端的时序、地形和实体可能不同。
+
+`console.log` 保留服务端位置、着地、血量、物品和离线事件。`client.log` 和 `game/logs/elytraverse/` 保留客户端日志。试飞只接收目标坐标，服务端数据仅用于准备和核对。若要保留测试证据，请保存整个批次目录。
