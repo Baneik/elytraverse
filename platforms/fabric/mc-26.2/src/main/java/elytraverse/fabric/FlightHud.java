@@ -148,10 +148,11 @@ final class FlightHud {
             String limit = s.rocketLimit(s.spent + s.task.limits().rockets());
             String rockets = tr("hud.rockets", used + (f.pending() ? "+1" : ""), limit);
             if (s.autoLimit) rockets += " " + tr("common.auto");
-            if (INSTANCE.detail == 0)
+            if (INSTANCE.detail == 0 && s.log.detailed)
                 state = status(font, g.guiWidth() - 34, state, distance, f.tick(), rockets,
                         tr("hud.estimate", s.estimateCount),
                         tr("hud.takeover", FlightKeys.INTERRUPT.instruction()));
+            else if (INSTANCE.detail == 0) state = String.join("   ", state, distance, rockets);
             else state += "   " + rockets;
             bar(g, font, state, s.survey.live && !s.seen ? GOLD : MINT);
         }

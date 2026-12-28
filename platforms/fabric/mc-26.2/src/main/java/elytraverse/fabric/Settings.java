@@ -20,7 +20,8 @@ final class Settings {
     static final Settings INSTANCE = load();
 
     int delay = 40, cap = -1;
-    boolean endurance;
+    boolean endurance, diagnostics;
+    transient boolean batch;
     int cycleFloor = Endurance.DEFAULT_FLOOR;
     static final int MIN_FLOOR = -64, MAX_FLOOR = 512;
     boolean autoThirdPerson, showRoute = true, restore = true;

@@ -11,6 +11,32 @@ def horizontal(a, b):
     return math.hypot(a["x"] - b["x"], a["z"] - b["z"])
 
 
+def inputs(root):
+    if root.is_file():
+        return [root]
+    # A completed trace and its report describe the same segment.
+    files = {p.parent: p for p in root.rglob("summary.json")}
+    files.update({p.parent: p for p in root.rglob("events.jsonl")})
+    return sorted(files.values())
+
+
+def records(data, compact):
+    try:
+        if not compact:
+            for line in data:
+                yield json.loads(line)
+            return
+        report = json.load(data)
+        yield {"event": "begin", "initial": {"p": report.get("origin")}, "mode": report.get("mode", "")}
+        # Only include events retained verbatim. Do not estimate missing per-tick statistics.
+        for key in ("target", "plan", "resume", "continue", "redirect", "diversion", "velocityDrift"):
+            if key in report:
+                yield report[key]
+        yield dict(report, event="summary")
+    except (json.JSONDecodeError, UnicodeError):
+        yield {"event": "end", "reason": "TRUNCATED"}
+
+
 def summarize(path):
     row = dict(run=path.parent.name, mode="", phase="", reason="INCOMPLETE", plan="", work="", plan_ms="",
                scan_ms="", peak_slice_ms="", distance="", height_delta="", radius="",
@@ -25,16 +51,15 @@ def summarize(path):
                selection="", delay_ticks="", auto_limit="", switched_slot="", restored_slot="",
                airborne="", prior_requests="", previous="", next="", redirect_status="",
                velocity_error="", pushable_count="", pushable_types="",
-               wing_swaps=0, wing_swap_ticks="", coast_wait_ticks=0)
+               wing_swaps=0, wing_swap_ticks="", coast_wait_ticks=0, source="events", trace_error="")
+    compact = path.name == "summary.json"
+    if compact:
+        row.update(source="summary", stable="", decision_steps="", ignition_deferrals="",
+                   wing_swaps="", coast_wait_ticks="")
     starts, runs, costs, delays = [], [], [], []
     previous = origin = goal = alternate = None
     with path.open(encoding="utf-8") as data:
-        for line in data:
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                row["reason"] = "TRUNCATED"
-                break
+        for event in records(data, compact):
             kind = event["event"]
             evidence = event.get("evidence")
             if evidence and kind != "redirect":
@@ -120,10 +145,30 @@ def summarize(path):
                 row["final_distance"] = horizontal(event["actual"]["p"], goal)
                 if alternate:
                     row["diversion_distance"] = horizontal(event["actual"]["p"], alternate)
-            elif kind == "end":
+            elif kind in ("end", "summary"):
                 row["phase"] = event.get("phase", "")
-                row["reason"] = event["reason"]
+                row["reason"] = event.get("reason", "INCOMPLETE")
                 row["pause_requested"] = event.get("pauseRequested", "")
+                if kind == "summary":
+                    last = event.get("last", {})
+                    row.update(started=event.get("started", bool(last)), ticks=event.get("ticks", 0),
+                               requests=event.get("ignitions", 0), trace_error=event.get("traceError", ""),
+                               max_position_error=event.get("maxPositionError", ""))
+                    if last.get("fault"):
+                        row["first_fault"] = f"{last['tick']}/{last['fault']}"
+                    if last and goal:
+                        row["final_distance"] = horizontal(last["position"], goal)
+                        if alternate:
+                            row["diversion_distance"] = horizontal(last["position"], alternate)
+    if compact:
+        return row
+    fallback = path.with_name("summary.json")
+    if fallback.is_file():
+        # Replay export can hit the size limit even after the last event was written.
+        saved = summarize(fallback)
+        if saved["trace_error"] and row["reason"] in ("INCOMPLETE", "TRUNCATED"):
+            return saved
+        row["trace_error"] = saved["trace_error"]
     if costs:
         costs.sort()
         row.update(decision_p95_ms=costs[math.ceil(.95 * len(costs)) - 1], decision_max_ms=costs[-1])
@@ -134,11 +179,11 @@ def summarize(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("path", type=Path, help="events.jsonl, run directory or logs/elytraverse directory")
+    parser.add_argument("path", type=Path, help="summary.json, events.jsonl or a directory of flight logs")
     root = parser.parse_args().path
-    files = [root] if root.is_file() else sorted(root.rglob("events.jsonl"))
+    files = inputs(root)
     if not files:
-        parser.error("No events.jsonl found")
+        parser.error("No flight logs found")
     for i, path in enumerate(files):
         row = summarize(path)
         if i == 0:

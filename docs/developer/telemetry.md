@@ -25,9 +25,22 @@
 
 ## 日志与复核
 
-默认在游戏实例的 `logs/elytraverse/<UTC 时间>-<随机后缀>/` 下保存。异步按行写入，不自动上传或清理。**日志含精确坐标、运动输入和局部地形，分享前请检查。** 录制模式不采集地形。
+每个航段对应游戏实例的 `logs/elytraverse/<UTC 时间>-<随机后缀>/`。悬停聊天栏的「日志」可查看目录的绝对路径，点击复制。`/et log` 只指向本次启动游戏以来最近保存的航段。绝对路径仅用于本地交互。**坐标、操作、地形和本机路径都可能暴露个人信息，分享前请检查。**
 
-结束时悬停聊天栏的「日志」可查看相对路径，点击可复制。汇总表中的 `selection` 区分本地地点、地图和手动预览，`delay_ticks` 是设定等待时间，`auto_limit` 标记自动额度，`switched_slot` 是实际切换到的快捷栏编号（1 至 9），`restored_slot` 表示是否恢复。日志中的槽位索引从 0 开始。
+### 日常记录
+
+默认只在结束时异步写一份 `summary.json`。在飞行过程中，最近 40 Tick 的实测状态和对应预测保留在内存中。正常结束时仅存最后一拍，异常或备降时附加 `recent`。预检拒绝可能还没有动作样本。摘要保留版本、起点、目标、规划结果、点火次数、最后一次决策、异常原因和是否请求暂停等信息。同名事件只保留最近一次，不能用来完整重放。进程被强制结束时可能没有摘要。
+
+### 开发诊断与滚动保留
+
+- 在「显示」开启「开发诊断」后发起导航，或在配置文件中设置 `diagnostics` 为 `true`。改道沿用原会话的记录模式。`/et record` 总是详细录制，但不采集地形。
+- 逐拍事件和地形变化在后台分别缓冲，避免每行刷盘或反复打开文件。单段详细文件共享 32 MiB 上限，摘要单独保留。写入积压达到 256 个待处理任务、超出容量或出现写入错误时停止详细记录，自动导航继续。检查 `traceError` 是否为 `TRACE_BACKLOG`、`TRACE_LIMIT` 或 `LOG_ERROR`。此时详细文件可能不完整，磁盘无法写入时摘要也可能缺失。
+- 航段关闭后按摘要修改时间从新到旧保留，最多 64 段且合计不超过 64 MiB。只清理命名符合规则、包含 `summary.json` 且其余文件均为已知日志的目录。运行中的文件、旧版记录、未完成的记录、链接、夹有其他文件的目录不计入此额度。正在写入的详细文件会暂时增加磁盘占用。隔离的自然地形批量评测保留整批样本，避免删掉尚未分析的数据。
+- 日常模式不在聊天栏重复播报起飞与正常结束。错误、备降和暂停会提示原因，开发诊断额外显示原始错误码和可用的定位信息。
+
+### 详细记录与复核
+
+汇总表中的 `selection` 区分本地地点、地图和手动预览，`delay_ticks` 是设定等待时间，`auto_limit` 标记自动额度，`switched_slot` 是实际切换到的快捷栏编号（1 至 9），`restored_slot` 表示是否恢复。日志中的槽位索引从 0 开始。
 
 `target.rocketLevels` 按使用顺序列出本段获准使用的每枚烟花等级，例如 `1133` 表示两枚一级、两枚三级。每次 `ignite` 记录来源槽 `source`、等级 `level`、本次使用前的该组数量 `count` 和剩余额度 `remaining`。拨动滚轮换槽不会改变该顺序。
 
@@ -57,7 +70,7 @@
 
 `ARRIVED` 表示正常到达后直接步行，与中途接管和异常中止分开记录。它不计入连续 20 Tick 站稳的 `SUCCESS`，备降仍须完整站稳。
 
-用 Python 3 标准库汇总目录或单次记录。保留未起飞、取消和异常结束的行，缺少结束事件标为 `INCOMPLETE`，无效 JSON 行标为 `TRUNCATED`。比较达成率时分别统计全部目标、通过规划、开始试飞、原目标站稳，单独报告接管。
+用 Python 3 标准库汇总目录或单次记录。`summarize.py` 每个目录只统计一次，优先使用完整的 `events.jsonl`。只有摘要或跟踪中断且摘要记录了错误时，从 `summary.json` 读取可用字段。`source` 标明来源，`trace_error` 标明摘要报告的写入问题。`motion.py` 和逐拍复核需要详细模式。保留未起飞、取消和异常结束的行，缺少结束事件标为 `INCOMPLETE`，无效 JSON 行标为 `TRUNCATED`。比较达成率时分别统计全部目标、通过规划、开始试飞、原目标站稳，单独报告接管。
 
 ```sh
 python tools/analysis/summarize.py "<游戏目录>/logs/elytraverse" > runs.csv
@@ -69,8 +82,8 @@ python tools/analysis/motion.py "<游戏目录>/logs/elytraverse" > motion.csv
 前瞻扫描按查询时刻保存在 `# heights` 注释中。每行依次为时刻和多组 X、Z、地表上方第一格 Y，未加载列的 Y 记为 `-2147483648`。它们与三维方块记录分开。复核时使用原始文件，避免丢失注释。`decision.columns` 为本次查询的列数，`ridgeY` 为越过山脊的高度建议，`ceilingY` 为顶板下建议的脚底高度上限，`climbY` 为附近坡面给出的提前爬升参考高度，`via` 为临时绕行点，只有其水平坐标参与引导。`corridorAim` 为当前三维通道引导点，紧急避障或制动可以偏离这个方向。
 
 ```sh
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.2+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.2+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.2+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.2+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
 ```

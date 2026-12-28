@@ -35,6 +35,7 @@ import java.util.Set;
 public final class FlightSmoke implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext ctx) {
+        ctx.runOnClient(mc -> Settings.INSTANCE.diagnostics = true);
         if (Boolean.getBoolean("elytraverse.endurance")) {
             EnduranceSmoke.run(ctx);
             return;

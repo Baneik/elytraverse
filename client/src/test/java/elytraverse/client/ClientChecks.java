@@ -34,6 +34,7 @@ public final class ClientChecks {
     }
 
     public static void main(String... args) throws Exception {
+        FlightLogChecks.run();
         var home = new Place("Home", 5, 76, -3, 0, null);
         check(home.withPin(2).matches("#2  home"), "pinned search");
         check(home.target().center().equals(new Vec(5.5, 76, -2.5)), "block center");

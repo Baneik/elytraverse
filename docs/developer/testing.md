@@ -29,4 +29,6 @@
 
 在 `-PflightTest -PflightUi` 后加 `-PflightLanguage=en_us` 或 `-PflightLanguage=zh_cn`，分别在 `build/navigation-en_us/`、`build/navigation-zh_cn/` 验证两种语言。测试会重写对应测试目录内的 `options.txt`。除常规交互外，还检查本地化标题、含百分号和中文的地点名、窄屏接管提示。普通 `build` 检查发布包中两份语言文件的键和占位符是否一致。
 
+测试客户端默认开启开发诊断。交互测试还会切到日常模式，验证结束前不创建记录目录、成功只写摘要、模拟日志故障后正常落地、点击复制绝对目录，以及普通模式下显式录制使用详细记录。`:client:clientChecks` 在独立临时目录中验证条数、总字节和单航段写入限制，以及对旧数据、额外文件和子目录的保护。
+
 用 `-PflightTest -PflightAir` 验证推进中选点延后改道、撤回改道、无支撑时保留原航线、改道后的剩余额度与切槽恢复、主动接管后重新选点和零烟花续飞。用 `-PflightTest -PflightBatch=32101 -PflightCount=18` 单独运行自然地形随机批次，详见[评测方法](../../research/notes/evaluation.md)。

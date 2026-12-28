@@ -25,6 +25,8 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.ClickEvent;
+import com.google.gson.JsonParser;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -179,20 +181,24 @@ final class NavigationChecks {
         keys.pressKey(GLFW_KEY_GRAVE_ACCENT);
         ctx.waitTicks(2);
         safe(ctx);
-        ctx.runOnClient(mc -> mc.getConnection().sendCommand("elytraverse record"));
+        ctx.runOnClient(mc -> {
+            Settings.INSTANCE.diagnostics = false;
+            mc.getConnection().sendCommand("elytraverse record");
+        });
         ctx.waitTick();
         interrupt(ctx);
         ctx.waitTicks(2);
         ctx.runOnClient(
                 mc -> {
-                    if (active == null || !active.recording)
-                        throw new AssertionError("unbound Ctrl stopped recording");
+                    if (active == null || !active.recording || !active.log.detailed)
+                        throw new AssertionError("manual recording requires a detailed trace");
                     mc.getConnection().sendCommand("et stop");
                 });
         ctx.waitTicks(2);
         safe(ctx);
         ctx.runOnClient(
                 mc -> {
+                    Settings.INSTANCE.diagnostics = true;
                     for (var key : FlightKeys.values()) key.restore();
                 });
         keys.pressKey(GLFW_KEY_G);
@@ -274,6 +280,7 @@ final class NavigationChecks {
                     settings.interrupt = -1;
                     settings.modifiers.clear();
                     settings.showRoute = true;
+                    settings.diagnostics = false;
                     settings.autoThirdPerson = false;
                     settings.endurance = false;
                     settings.cycleFloor = Endurance.DEFAULT_FLOOR;
@@ -355,6 +362,7 @@ final class NavigationChecks {
         ctx.clickScreenButton(tr("places.confirm"));
         ctx.clickScreenButton(tr("menu.display"));
         ctx.takeScreenshot("lab-display");
+        ctx.clickScreenButton(tr("display.diagnostics", tr("common.off")));
         ctx.clickScreenButton(tr("display.layout"));
         ctx.waitForScreen(LayoutScreen.class);
         ctx.takeScreenshot("lab-layout");
@@ -384,7 +392,7 @@ final class NavigationChecks {
                     if (book.ordered().size() != 2
                             || !book.ordered().getFirst().title().equals("#1  营地")
                             || Settings.load().cap != 3
-                            || !Settings.load().autoThirdPerson)
+                            || !Settings.load().diagnostics || !Settings.load().autoThirdPerson)
                         throw new AssertionError("settings not restored " + book.ordered());
                     var choice = book.ordered().getFirst();
                     var wheel = new ChoiceWheel(List.of(choice, choice.withPin(12)));
@@ -638,8 +646,10 @@ final class NavigationChecks {
         int z = 0;
         for (int direction : new int[] {GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D}) {
             var goal = new Place("步行", 0, 220, z, 0, null);
+            boolean ordinary = direction == GLFW_KEY_W || direction == GLFW_KEY_A;
             ctx.runOnClient(
                     mc -> {
+                        Settings.INSTANCE.diagnostics = !ordinary;
                         Settings.INSTANCE.delay = 0;
                         Settings.INSTANCE.cap = 1;
                         mc.player.setYRot(0);
@@ -659,6 +669,14 @@ final class NavigationChecks {
                         if (active == null || mc.player.onGround())
                             throw new AssertionError("approach " + lastResult);
                     });
+            if (ordinary) {
+                ctx.runOnClient(mc -> {
+                    if (active.log.detailed || Files.exists(lastDirectory))
+                        throw new AssertionError("ordinary flight wrote to disk before landing");
+                    // Simulate storage loss without changing the actual permissions on the test machine.
+                    if (direction == GLFW_KEY_A) active.log.error = "LOG_ERROR";
+                });
+            }
             keys.holdKey(direction);
             ctx.waitFor(mc -> lastResult != null, 100);
             var landed =
@@ -699,19 +717,39 @@ final class NavigationChecks {
                                         + lastDirectory.getFileName());
                     });
             keys.releaseKey(direction);
-            var file = ctx.computeOnClient(mc -> lastDirectory.resolve("arrival.flight"));
-            ctx.waitFor(mc -> Files.exists(file), 60);
-            try {
-                var frame = CruiseAudit.check(Files.readString(file), 1);
-                if (frame.mode() != Scenario.Mode.LANDING
-                        || frame.result() != Replay.Result.RUNNING
-                        || Guidance.dist(frame.position(), landed) > .001)
-                    throw new AssertionError("arrival replay " + frame);
+            var dir = ctx.computeOnClient(mc -> lastDirectory);
+            ctx.waitFor(mc -> dir.equals(Journal.latest), 60);
+            try (var files = Files.list(dir)) {
+                var summary = JsonParser.parseString(Files.readString(dir.resolve("summary.json"))).getAsJsonObject();
+                if (!summary.get("reason").getAsString().equals("ARRIVED")
+                        || summary.get("ignitions").getAsInt() != 1
+                        || summary.get("detailed").getAsBoolean() == ordinary
+                        || summary.has("recent") || (ordinary && files.count() != 1))
+                    throw new AssertionError("unexpected arrival summary " + summary);
+                var click = logLink(dir).getStyle().getClickEvent();
+                if (!(click instanceof ClickEvent.CopyToClipboard copy) || !dir.isAbsolute()
+                        || !dir.toString().equals(copy.value()))
+                    throw new AssertionError("log link does not copy the full directory");
+                if (!ordinary) {
+                    var frame = CruiseAudit.check(Files.readString(dir.resolve("arrival.flight")), 1);
+                    if (frame.mode() != Scenario.Mode.LANDING
+                            || frame.result() != Replay.Result.RUNNING
+                            || Guidance.dist(frame.position(), landed) > .001)
+                        throw new AssertionError("arrival replay " + frame);
+                }
             } catch (IOException e) {
                 throw new AssertionError(e);
             }
             ctx.waitTicks(24);
             z = 55 - z;
         }
+        ctx.runOnClient(mc -> {
+            Settings.INSTANCE.diagnostics = false;
+            depart(mc, new Place("Height", 0, 1500, 55, 0, null));
+            if (!"TARGET_HEIGHT".equals(lastResult)) throw new AssertionError("expected height refusal");
+        });
+        ctx.waitFor(mc -> lastDirectory.equals(Journal.latest), 60);
+        ctx.runOnClient(mc -> mc.getConnection().sendCommand("et log"));
+        ctx.waitTicks(2);
     }
 }

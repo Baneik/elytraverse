@@ -15,7 +15,7 @@ Use **JDK 25** and the included Gradle wrapper at the repository root. The first
 
 **Install only the mod JAR** from [platforms/fabric/mc-26.2](../../platforms/fabric/mc-26.2/) under `build/libs/`. Put it in the instance’s `mods/` folder together with Fabric API.
 
-当前产物为 `platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar`。它包含规划核心和通用客户端。无需另装 core、client 或测试工具。测试组合为 Fabric Loader 0.19.3、Fabric API 0.161.2+26.2。Mod Menu 是可选入口。不要同时加载旧的 Elytra Lab。
+当前产物为 `platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.2+mc26.2-fabric.jar`。它包含规划核心和通用客户端。无需另装 core、client 或测试工具。测试组合为 Fabric Loader 0.19.3、Fabric API 0.161.2+26.2。Mod Menu 是可选入口。不要同时加载旧的 Elytra Lab。
 
 ## 检查范围
 
@@ -26,5 +26,5 @@ Use **JDK 25** and the included Gradle wrapper at the repository root. The first
 
 ```sh
 python -m unittest discover -s tools/analysis -p "test_*.py"
-python tools/verify_baseline.py platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar
+python tools/verify_baseline.py platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.2+mc26.2-fabric.jar
 ```

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import batch
-from summarize import summarize
+from summarize import inputs, summarize
 
 
 class BatchTest(unittest.TestCase):
@@ -26,6 +26,29 @@ class BatchTest(unittest.TestCase):
         text = "\n".join(json.dumps(e) for e in events)
         (self.root / "batch.jsonl").write_text(text, encoding="utf-8")
         return batch.read_manifest(self.root)
+
+    def test_compact_flight(self):
+        path = self.root / "summary.json"
+        data = dict(schema=1, mode="plan", phase="landing", reason="ARRIVED", ticks=42, ignitions=1,
+                    origin=self.ground, last=dict(position=self.goal, tick=42),
+                    target=dict(event="target", goal=dict(center=self.goal, radius=.6), level=1, rockets=4))
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(inputs(self.root), [path])
+        row = summarize(path)
+        self.assertEqual((row["source"], row["requests"], row["ticks"]), ("summary", 1, 42))
+        self.assertEqual((row["distance"], row["final_distance"], row["stable"]), (64, 0, ""))
+        trace = self.root / "events.jsonl"
+        trace.write_text('{"event":"end","reason":"SUCCESS"}\n', encoding="utf-8")
+        self.assertEqual(inputs(self.root), [trace])
+        self.assertEqual(summarize(trace)["reason"], "SUCCESS")
+        trace.write_text('{"event":', encoding="utf-8")
+        self.assertEqual(summarize(trace)["reason"], "TRUNCATED")
+        path.write_text(json.dumps(dict(data, traceError="TRACE_LIMIT")), encoding="utf-8")
+        self.assertEqual(summarize(trace)["reason"], "ARRIVED")
+        self.assertEqual(summarize(trace)["trace_error"], "TRACE_LIMIT")
+        trace.write_text('{"event":"end","reason":"ARRIVED"}', encoding="utf-8")
+        self.assertEqual(summarize(trace)["source"], "events")
+        self.assertEqual(summarize(trace)["trace_error"], "TRACE_LIMIT")
 
     def test_incomplete(self):
         cases, done = self.manifest(self.trial, self.sites)

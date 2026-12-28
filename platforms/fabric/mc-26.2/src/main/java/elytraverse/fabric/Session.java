@@ -29,6 +29,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -245,6 +246,7 @@ final class Session {
         prepared = probe;
         preview = new FlightPolicy.Path(List.of(), d.preview());
         estimateCount = estimate.rockets();
+        if (automatic() && !log.detailed) return;
         String budget = tr("chat.estimate", estimateCount, rocketLimit(survey.count));
         if (survey.cycleFloor != null) budget = tr("chat.endurance") + " · " + budget;
         if (spent == 0 && inventoryCount > survey.count && (supply == null || !supply.reusable))
@@ -296,45 +298,48 @@ final class Session {
         long nanos = System.nanoTime() - start;
         int t = current().tick();
         totalWork += d.work();
-        log.observation(observed, t == 0 ? 0 : t + 1, heights);
-        log.event(
-                "decision",
-                "tick",
-                divertedAt + t + 1,
-                "diverting",
-                diversion != null,
-                "endurance",
-                cruise.phase(),
-                "status",
-                d.status(),
-                "evidence",
-                d.evidence(),
-                "work",
-                d.work(),
-                "reusedProbe",
-                reused,
-                "nanos",
-                nanos,
-                "cells",
-                observed.size(),
-                "columns",
-                heights.size(),
-                "ridgeY",
-                cruise.ridgeY(),
-                "ceilingY",
-                cruise.ceilingY(),
-                "corridorAim",
-                cruise.corridorAim(),
-                "climbY",
-                cruise.climbY(),
-                "via",
-                cruise.via(),
-                "ignitionDeferred",
-                d.ignitionDeferred(),
-                "targetKnown",
-                d.targetKnown(),
-                "remaining",
-                task.target().distance(current().position()));
+        log.decision(divertedAt + t + 1, d.status(), evidence);
+        if (log.tracing()) {
+            log.observation(observed, t == 0 ? 0 : t + 1, heights);
+            log.event(
+                    "decision",
+                    "tick",
+                    divertedAt + t + 1,
+                    "diverting",
+                    diversion != null,
+                    "endurance",
+                    cruise.phase(),
+                    "status",
+                    d.status(),
+                    "evidence",
+                    d.evidence(),
+                    "work",
+                    d.work(),
+                    "reusedProbe",
+                    reused,
+                    "nanos",
+                    nanos,
+                    "cells",
+                    observed.size(),
+                    "columns",
+                    heights.size(),
+                    "ridgeY",
+                    cruise.ridgeY(),
+                    "ceilingY",
+                    cruise.ceilingY(),
+                    "corridorAim",
+                    cruise.corridorAim(),
+                    "climbY",
+                    cruise.climbY(),
+                    "via",
+                    cruise.via(),
+                    "ignitionDeferred",
+                    d.ignitionDeferred(),
+                    "targetKnown",
+                    d.targetKnown(),
+                    "remaining",
+                    task.target().distance(current().position()));
+        }
         if (seen != d.targetKnown()) {
             seen = d.targetKnown();
             if (seen) log.event("support", "tick", divertedAt + t + 1, "feet", cruise.target().center());
@@ -469,7 +474,8 @@ final class Session {
                 new Journal(
                         recording ? "observe" : "plan",
                         world.dimension().toString(),
-                        Sample.capture(player));
+                        Sample.capture(player),
+                        recording || Settings.INSTANCE.diagnostics);
         lastDirectory = log.directory;
         if (recording) {
             notifyPlayer(mc, tr("chat.record", FlightKeys.INTERRUPT.instruction()));
@@ -515,7 +521,7 @@ final class Session {
             return;
         }
         survey = view(goal, n, airborne, live);
-        if (!automatic())
+        if (!automatic() && log.detailed)
             notifyPlayer(mc, tr("chat.scan", FlightKeys.INTERRUPT.instruction()));
     }
 
@@ -586,12 +592,12 @@ final class Session {
         if (!canRedirect()) return;
         if (next.target().equals(point.target())) {
             candidate = null;
-            notifyPlayer(mc, tr("chat.continue", point.name()));
+            notice(tr("chat.continue", point.name()));
             return;
         }
         candidate = next;
         candidateUntil = player.tickCount + 100;
-        if (!coasting()) notifyPlayer(mc, tr("chat.reroute_wait", next.name()));
+        if (!coasting() && log.detailed) notifyPlayer(mc, tr("chat.reroute_wait", next.name()));
     }
 
     String pendingDestination() {
@@ -616,7 +622,7 @@ final class Session {
     private void switchTarget() {
         if (!canRedirect() || player.tickCount >= candidateUntil) {
             candidate = null;
-            notifyPlayer(mc, tr("chat.reroute_cancel"));
+            notice(tr("chat.reroute_cancel"));
             return;
         }
         // Never transfer an unknown rocket state to the new controller.
@@ -660,7 +666,7 @@ final class Session {
         }
         // Redirects share the authorization and the last automatic selection.
         var previous = log;
-        log = new Journal("plan", world.dimension().toString(), before);
+        log = new Journal("plan", world.dimension().toString(), before, previous.detailed);
         lastDirectory = log.directory;
         previous.event("final", "actual", before);
         previous.event("continue", "next", log.name);
@@ -680,7 +686,7 @@ final class Session {
         cruise = launch();
         launchTick = player.tickCount;
         log.event("start", "actual", before, "allowDiversion", true);
-        notifyPlayer(mc, tr("chat.rerouted", point.name()));
+        notice(tr("chat.rerouted", point.name()));
     }
 
     private boolean stationary() {
@@ -780,8 +786,8 @@ final class Session {
     void before() {
         before = null;
         cmd = null;
-        if (log.error != null) {
-            stop("LOG_ERROR");
+        if (recording && log.error != null) {
+            stop(log.error);
             return;
         }
         if (invalid != null) {
@@ -1067,6 +1073,11 @@ final class Session {
         return task == null ? "survey" : "planning";
     }
 
+    private void notice(String text) {
+        if (log.detailed) notifyPlayer(mc, text);
+        else mc.gui.hud.setOverlayMessage(Component.literal(text), false);
+    }
+
     private static String explain(String reason) {
         if (reason.startsWith("PLAN_") || reason.startsWith("PREFIX_")) {
             String code = reason.substring(reason.indexOf('_') + 1);
@@ -1095,6 +1106,7 @@ final class Session {
                 case "ROUTE_SEARCH" -> tr("reason.route_search");
                 case "THRUST_TIMEOUT" -> tr("reason.thrust_timeout");
                 case "ROUTE_BUDGET", "STEP_LIMIT", "TIMEOUT" -> tr("reason.route_budget");
+                case "VERIFICATION_FAILED" -> tr("reason.prediction");
                 case "TARGET_SUPPORT" -> tr("reason.target_support");
                 case "TARGET_CLEARANCE" -> tr("reason.target_clearance");
                 case "TARGET_UNKNOWN" -> tr("reason.target_unknown");
@@ -1102,6 +1114,7 @@ final class Session {
             };
         }
         if (reason.startsWith("INVALID UNLOADED_CHUNK")) return tr("reason.unloaded_chunk");
+        if (reason.startsWith("PREDICTION_")) return tr("reason.prediction");
         return switch (reason) {
             case "SUCCESS" -> tr("reason.success");
             case "ARRIVED" -> tr("reason.arrived");
@@ -1123,14 +1136,18 @@ final class Session {
             case "PLAYER_CHANGED" -> tr("reason.player_changed");
             case "DEPLOY_REJECTED" -> tr("reason.deploy_rejected");
             case "USE_REJECTED" -> tr("reason.use_rejected");
-            case "POSITION_DRIFT", "VELOCITY_DRIFT", "MODE_DRIFT", "STATE_CHANGED", "TICK_GAP" ->
-                    tr("reason.drift");
+            case "POSITION_DRIFT" -> tr("reason.position");
+            case "VELOCITY_DRIFT" -> tr("reason.velocity");
+            case "TICK_GAP" -> tr("reason.tick_gap");
+            case "MODE_DRIFT", "STATE_CHANGED" -> tr("reason.drift");
             case "HORIZONTAL_COLLISION", "VERTICAL_COLLISION" -> tr("reason.collision");
             case "DAMAGE" -> tr("reason.damage");
             case "CHUNK_CHANGED", "BLOCK_CHANGED" -> tr("reason.terrain_changed");
             case "PREVIEW_EXPIRED" -> tr("reason.preview_expired");
             case "ROTATION_CHANGED" -> tr("reason.rotation_changed");
             case "LOG_ERROR" -> tr("reason.log_error");
+            case "TRACE_LIMIT", "TRACE_BACKLOG" -> tr("reason.trace_limit");
+            case "EXCEPTION" -> tr("reason.exception");
             case "LOST_GROUND" -> tr("reason.lost_ground");
             case "MISSED_TARGET" -> tr("reason.missed_target");
             case "NO_CONTACT" -> tr("reason.no_contact");
@@ -1186,19 +1203,19 @@ final class Session {
             detail = " [" + c.x() + ", " + c.y() + ", " + c.z() + "]";
         }
         if (!valid()) return;
-        if (flying() && reason.equals("CANCELLED")) {
-            notifyPlayer(mc, tr("chat.manual"), log.name);
+        boolean cancelled = reason.equals("CANCELLED");
+        String result = flying() && cancelled ? tr("chat.manual") : explain(reason);
+        if (!log.detailed && (arrived || cancelled || reason.equals("ALREADY_HERE")
+                || reason.equals("REPLACED"))) {
+            if (!reason.equals("REPLACED")) notice(result);
             return;
         }
         String warning = "";
         if (reason.equals("DIVERTED")) {
             if (pause) warning = "§e" + tr("chat.paused") + "§r ";
         } else if (pause) warning = "§c" + tr("chat.handover") + "§r ";
-        else if (flying() && !arrived) warning = "§c" + tr("chat.urgent") + "§r ";
-        boolean routine = reason.equals("CANCELLED") || arrived;
-        notifyPlayer(
-                mc,
-                warning + explain(reason) + detail + (routine ? "" : " (" + reason + ")"),
-                log.name);
+        else if (flying() && !arrived && !cancelled) warning = "§c" + tr("chat.urgent") + "§r ";
+        if (log.detailed && !cancelled && !arrived) result += detail + " (" + reason + ")";
+        notifyPlayer(mc, warning + result, reason.equals("LOG_ERROR") ? null : log.directory);
     }
 }

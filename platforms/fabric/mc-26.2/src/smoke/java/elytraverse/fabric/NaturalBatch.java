@@ -118,6 +118,8 @@ public final class NaturalBatch implements ClientModInitializer {
         if (!root.toAbsolutePath().normalize().getParent().endsWith("trials")
                 || Files.exists(root.resolve("saves/Batch")))
             throw new IllegalStateException("Unexpected batch directory");
+        Settings.INSTANCE.diagnostics = true;
+        Settings.INSTANCE.batch = true;
         if (wings.length > 28 || Arrays.stream(wings).anyMatch(n -> n < 2 || n > 432))
             throw new IllegalArgumentException("Invalid wing stock");
         for (int n = first; n < first + count; n++)

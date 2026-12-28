@@ -1,5 +1,7 @@
 package elytraverse.fabric;
 
+import elytraverse.client.FlightLogs;
+import elytraverse.core.Cruise;
 import elytraverse.core.FlightPolicy;
 import elytraverse.core.Guidance;
 import elytraverse.core.Physics;
@@ -24,20 +26,32 @@ import net.minecraft.world.entity.EntitySelector;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/** One flight per directory. Copy values at the tick boundary, write and flush on the IO thread. */
+/** Keep a bounded in-memory report. Only explicit traces stream data during flight. */
 final class Journal {
     private static final Gson JSON =
             new GsonBuilder().disableHtmlEscaping().serializeNulls().create();
     private static final ExecutorService IO =
             Executors.newSingleThreadExecutor(
                     Thread.ofPlatform().daemon().name("elytraverse-journal").factory());
+    private static final int TAIL_TICKS = 40;
+    private static final int MAX_PENDING = 256;
+    private static final System.Logger LOGGER = System.getLogger("elytraverse");
+    static volatile Path latest;
     final String name;
     final Path directory;
-    private BufferedWriter out;
+    final boolean detailed;
+    private final boolean batch;
+    private final FlightLogs files;
+    private final Map<String, Object> summary = new LinkedHashMap<>();
+    private final ArrayDeque<Motion> tail = new ArrayDeque<>(TAIL_TICKS);
+    private final AtomicInteger pending = new AtomicInteger();
+    private BufferedWriter out, observations;
+    private String observationFile;
+    private int ignitions;
     volatile String error;
     private final long origin = System.nanoTime();
     private boolean closed;
@@ -98,6 +112,10 @@ final class Journal {
         }
     }
 
+    // No key states, player names or terrain dumps in ordinary reports.
+    private record Motion(int tick, Vec position, Vec velocity, Physics.Look look,
+            Vec expectedPosition, Vec expectedVelocity, boolean thrust, String fault) {}
+
     record Residual(
             Vec move,
             Vec coast,
@@ -126,19 +144,24 @@ final class Journal {
         return new Residual(off.move(), off.velocity(), on.velocity(), move, a, b, label);
     }
 
-    Journal(String kind, String dimension, Sample start) {
-        name =
-                Instant.now().toString().replace(':', '-')
-                        + "-"
-                        + UUID.randomUUID().toString().substring(0, 6);
+    Journal(String kind, String dimension, Sample start, boolean detailed) {
+        this.detailed = detailed;
+        batch = Settings.INSTANCE.batch;
         var loader = FabricLoader.getInstance();
-        directory = loader.getGameDir().resolve("logs").resolve("elytraverse").resolve(name);
-        submit(
-                () -> {
-                    Files.createDirectories(directory.getParent());
-                    Files.createDirectory(directory);
-                    out = Files.newBufferedWriter(directory.resolve("events.jsonl"));
-                });
+        files = new FlightLogs(loader.getGameDir().resolve("logs").resolve("elytraverse"));
+        directory = files.directory;
+        name = directory.getFileName().toString();
+        String version = loader.getModContainer("elytraverse").orElseThrow()
+                .getMetadata().getVersion().getFriendlyString();
+        summary.put("schema", 1);
+        summary.put("minecraft", "26.2");
+        summary.put("mod", version);
+        summary.put("dimension", dimension);
+        summary.put("mode", kind);
+        summary.put("detailed", detailed);
+        summary.put("origin", start.p());
+        if (!detailed) return;
+        submit(() -> out = files.writer("events.jsonl"));
         event(
                 "begin",
                 "schema",
@@ -152,11 +175,7 @@ final class Journal {
                 "minecraft",
                 "26.2",
                 "mod",
-                loader.getModContainer("elytraverse")
-                        .orElseThrow()
-                        .getMetadata()
-                        .getVersion()
-                        .getFriendlyString(),
+                version,
                 "budget",
                 Planner.DEFAULT_STEPS,
                 "assumedAckDelay",
@@ -169,36 +188,61 @@ final class Journal {
         void run() throws IOException;
     }
 
+    void decision(int tick, String status, Cruise.Evidence evidence) {
+        summary.put("decisionTick", tick);
+        summary.put("decisionStatus", status);
+        summary.put("evidence", evidence);
+    }
+
+    boolean tracing() {
+        return detailed && error == null;
+    }
+
+    private void failed(Exception e) {
+        if (error != null) return;
+        error = e instanceof FlightLogs.Full ? "TRACE_LIMIT" : "LOG_ERROR";
+        if (e instanceof FlightLogs.Full) LOGGER.log(System.Logger.Level.WARNING, e.getMessage());
+        else LOGGER.log(System.Logger.Level.WARNING, "Flight trace stopped", e);
+    }
+
     private void submit(Write action) {
-        IO.execute(
-                () -> {
-                    if (error != null) return;
-                    try {
-                        action.run();
-                    } catch (IOException | RuntimeException e) {
-                        error = e.getClass().getSimpleName();
-                        System.getLogger("elytraverse")
-                                .log(System.Logger.Level.ERROR, "Flight log write failed", e);
-                        try {
-                            if (out != null) out.close();
-                        } catch (IOException ignored) {
-                        }
-                    }
-                });
+        if (!tracing()) return;
+        // Back pressure must never stall the client or interrupt steering.
+        if (pending.get() >= MAX_PENDING) {
+            error = "TRACE_BACKLOG";
+            return;
+        }
+        pending.incrementAndGet();
+        IO.execute(() -> {
+            try {
+                if (error == null) action.run();
+            } catch (IOException | RuntimeException e) {
+                failed(e);
+            } finally {
+                pending.decrementAndGet();
+            }
+        });
     }
 
     void event(String event, Object... kv) {
         if (closed) return;
+        if (event.equals("ignite")) ignitions++;
+        if (event.equals("start")) summary.put("started", true);
+        boolean retain = switch (event) {
+            case "target", "plan", "redirect", "resume", "continue", "invalidation", "exception",
+                    "velocityDrift", "diversion", "support", "refused", "wingSwap", "cruise" -> true;
+            default -> false;
+        };
+        if (!retain && !tracing()) return;
         var row = new LinkedHashMap<String, Object>();
         row.put("event", event);
         row.put("ns", System.nanoTime() - origin);
         for (int i = 0; i < kv.length; i += 2) row.put((String) kv[i], kv[i + 1]);
-        submit(
-                () -> {
-                    out.write(JSON.toJson(row));
-                    out.newLine();
-                    out.flush();
-                });
+        if (retain) summary.put(event, row);
+        if (tracing()) submit(() -> {
+            out.write(JSON.toJson(row));
+            out.newLine();
+        });
     }
 
     // A post-move overlap is evidence for a possible push, not proof of its cause.
@@ -229,7 +273,6 @@ final class Journal {
     }
 
     private final Map<Terrain.Cell, Terrain.Block> previous = new HashMap<>();
-    private final StringBuilder changes = new StringBuilder();
     private boolean moving;
     private boolean diverted;
     private String rocketLevels = "";
@@ -237,6 +280,7 @@ final class Journal {
 
     void departure(Scenario task, Map<Cell, Block> view, Map<Column, Integer> columns,
             String levels, Integer floor) {
+        if (!tracing()) return;
         rocketLevels = levels;
         cycleFloor = floor;
         var initial = new LinkedHashMap<>(view);
@@ -251,7 +295,7 @@ final class Journal {
                                             b,
                                             0,
                                             new Scenario.Edit(new Terrain.Box(cell, cell), block)));
-                    Files.writeString(directory.resolve("departure.view"), b);
+                    files.write("departure.view", b);
                 });
     }
 
@@ -260,6 +304,7 @@ final class Journal {
     }
 
     void observation(Map<Cell, Block> cells, int tick, Map<Column, Integer> columns) {
+        if (!tracing()) return;
         moving = true;
         var delta = new ArrayList<Scenario.Edit>();
         for (var e : cells.entrySet()) {
@@ -268,31 +313,31 @@ final class Journal {
         }
         if (delta.isEmpty() && columns.isEmpty()) return;
         var heights = columns.isEmpty() ? Map.<Column, Integer>of() : new LinkedHashMap<>(columns);
-        String observationFile = diverted ? "diversion-observed.txt" : "observed.txt";
+        String file = diverted ? "diversion-observed.txt" : "observed.txt";
         submit(
                 () -> {
                     var b = new StringBuilder();
                     appendHeights(b, tick, heights);
                     for (var e : delta) appendEdit(b, tick, e);
-                    changes.append(b);
-                    Files.writeString(
-                            directory.resolve(observationFile),
-                            b,
-                            java.nio.file.StandardOpenOption.CREATE,
-                            java.nio.file.StandardOpenOption.APPEND);
+                    if (observations == null) {
+                        observationFile = file;
+                        observations = files.writer(file);
+                    }
+                    observations.append(b);
                 });
     }
 
     // Keep the original target and its recorded commands intact. The second
     // script starts at the measured glide state and has its own tick origin.
     void divert(Scenario original) {
+        if (!tracing()) return;
         var prefix = Plan.schedule(original, List.copyOf(commands));
         var durations = Map.copyOf(burns);
         submit(
                 () -> {
                     writeScript("partial.flight", prefix, durations);
                     cycleFloor = null;
-                    changes.setLength(0);
+                    observationFile = null;
                 });
         commands.clear();
         previous.clear();
@@ -300,7 +345,7 @@ final class Journal {
     }
 
     void snapshot(Scenario task) {
-        submit(() -> Files.writeString(directory.resolve("input.task"), taskText(task)));
+        submit(() -> files.write("input.task", taskText(task)));
     }
 
     void preview(Scenario task, FlightPolicy.Path path) {
@@ -327,11 +372,19 @@ final class Journal {
             int stable,
             String fault) {
         rows++;
+        if (tail.size() == TAIL_TICKS) tail.removeFirst();
+        tail.addLast(new Motion(rows, after.p, after.v, after.look,
+                forecast == null ? null : forecast.position(),
+                forecast == null ? null : forecast.velocity(),
+                forecast != null && forecast.thrust(), fault));
         Double drift = null;
         if (forecast != null) {
             drift = Guidance.dist(after.p, forecast.position());
             if (drift > .001 && firstDrift == -1) firstDrift = rows;
             maxDrift = Math.max(maxDrift, drift);
+        }
+        if (!tracing()) return;
+        if (forecast != null) {
             commands.add(control);
             if (forecast.thrust()) {
                 if (!thrust) burnStart = forecast.tick();
@@ -379,7 +432,7 @@ final class Journal {
                 maxDrift,
                 "inferredBurns",
                 Map.copyOf(burns));
-        if (task != null
+        if (tracing() && task != null
                 && (reason.equals("SUCCESS")
                         || reason.equals("ARRIVED")
                         || (moving || reason.equals("REDIRECTED")) && !commands.isEmpty())) {
@@ -400,7 +453,53 @@ final class Journal {
                                     diverted ? Map.of() : burns));
         }
         closed = true;
-        submit(() -> out.close());
+        summary.put("phase", phase);
+        summary.put("reason", reason);
+        summary.put("pauseRequested", pauseRequested);
+        summary.put("ticks", rows);
+        summary.put("ignitions", ignitions);
+        summary.put("maxPositionError", maxDrift);
+        summary.put("firstPositionErrorOver0_001", firstDrift);
+        if (!tail.isEmpty()) {
+            summary.put("last", tail.getLast());
+            switch (reason) {
+                case "SUCCESS", "ARRIVED", "CANCELLED", "REDIRECTED", "REPLACED" -> {}
+                default -> summary.put("recent", tail);
+            }
+        }
+        // Always finalize, even if a trace hit its budget or the storage device failed.
+        IO.execute(this::finish);
+    }
+
+    private void finish() {
+        try (var events = out; var terrain = observations) {
+            // Both streams may be null if only a summary was requested.
+        } catch (IOException | RuntimeException e) {
+            failed(e);
+        }
+        if (error != null) summary.put("traceError", error);
+        try {
+            files.finish(JSON.toJson(summary));
+            latest = directory;
+        } catch (IOException | RuntimeException e) {
+            LOGGER.log(System.Logger.Level.WARNING, "Could not save flight summary", e);
+            error = "LOG_ERROR";
+        }
+        if (error != null && !error.equals(summary.get("reason"))) {
+            var mc = net.minecraft.client.Minecraft.getInstance();
+            mc.execute(() -> Elytraverse.notifyPlayer(mc, trError()));
+        }
+        if (!batch) {
+            try {
+                files.rotate();
+            } catch (IOException | RuntimeException e) {
+                LOGGER.log(System.Logger.Level.WARNING, "Could not rotate flight logs", e);
+            }
+        }
+    }
+
+    private String trError() {
+        return "LOG_ERROR".equals(error) ? Messages.tr("reason.log_error") : Messages.tr("reason.trace_limit");
     }
 
     private void writeScript(String name, Scenario s, Map<Integer, Integer> durations)
@@ -418,9 +517,21 @@ final class Journal {
                         s.confirmations(),
                         Map.copyOf(durations),
                         s.cancellations());
-        Files.writeString(
-                directory.resolve(name),
-                taskText(flight) + changes + new Plan(flight, List.of()).script());
+        if (observations != null) {
+            observations.close();
+            observations = null;
+        }
+        // Stream the same incremental observations into the replay without retaining a
+        // second, flight-length copy in memory.
+        try (var script = files.writer(name)) {
+            script.write(taskText(flight));
+            if (observationFile != null) {
+                try (var reader = Files.newBufferedReader(directory.resolve(observationFile))) {
+                    reader.transferTo(script);
+                }
+            }
+            script.write(new Plan(flight, List.of()).script());
+        }
     }
 
     static void shutdown() {

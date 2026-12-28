@@ -74,7 +74,7 @@
 
 ```powershell
 $batch = Get-ChildItem platforms/fabric/mc-26.2/build/trials/32101-0-* -Directory | Sort-Object CreationTime -Descending | Select-Object -First 1
-python tools/analysis/batch.py $batch.FullName --jar platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar > build/trials.csv
+python tools/analysis/batch.py $batch.FullName --jar platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.2+mc26.2-fabric.jar > build/trials.csv
 python -m unittest discover -s tools/analysis
 ```
 
@@ -99,7 +99,7 @@ python -m unittest discover -s tools/analysis
 
 ```powershell
 java -Xmx512m -cp build/classes elytraverse.core.CruiseStudy > build/current.csv
-java -Xmx512m -cp "platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar;build/classes" elytraverse.core.CruiseStudy > build/control.csv
+java -Xmx512m -cp "platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.2+mc26.2-fabric.jar;build/classes" elytraverse.core.CruiseStudy > build/control.csv
 java -Xmx512m -cp build/classes elytraverse.core.CruiseStudy 20270201 > build/varied.csv
 java -Xmx512m -cp build/classes elytraverse.core.CruiseStudy --relief 20270302 > build/relief.csv
 java -Xmx512m -cp build/classes elytraverse.core.CruiseStudy --window 20270501 > build/window.csv
@@ -153,7 +153,7 @@ java -Xmx512m -cp build/classes elytraverse.core.CruiseStudy --last 20271211 > b
 ```powershell
 java -Xmx512m -cp build/classes elytraverse.core.PassageStudy 20271121 > build/passage.csv
 java -Xmx512m -cp build/classes elytraverse.core.PassageStudy --all 20271221 > build/passage-all.csv
-java -Xmx512m -cp "platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar;build/classes" elytraverse.core.PassageStudy 20271121 > build/passage-control.csv
+java -Xmx512m -cp "platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.2+mc26.2-fabric.jar;build/classes" elytraverse.core.PassageStudy 20271121 > build/passage-control.csv
 ```
 
 每个种子生成 240 组通道和入场状态。平台顶面 Y=100，起始距离 3 至 16 格、长度 6 至 25 格、净高 2 至 12 格，顶板向两端各延伸 18 格。目标约在前方 144 格、Y=64。通道横向无限延伸，其余空间除目标平台外为空。已知空间下界为 Y=−64。初始水平速率为 0.8 至 1.7 格每 Tick，竖直速度为 −0.25 至 0.25 格每 Tick。没有备用烟花。

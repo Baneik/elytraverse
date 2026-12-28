@@ -287,6 +287,10 @@ final class NavigationScreen extends Screen {
                     rebuildWidgets();
                 });
         button(tr("display.layout"), 154, 113, 146, () -> minecraft.gui.setScreen(new LayoutScreen(this)));
+        button(tr("display.diagnostics", toggle(INSTANCE.diagnostics)), 0, 141, 146, () -> {
+            INSTANCE.diagnostics = !INSTANCE.diagnostics;
+            rebuildWidgets();
+        });
     }
 
     private static int bindingRow(FlightKeys key) {

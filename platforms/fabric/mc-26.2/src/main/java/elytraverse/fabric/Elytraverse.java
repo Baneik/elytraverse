@@ -30,6 +30,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
 
+import java.nio.file.Path;
 import java.util.concurrent.*;
 
 public final class Elytraverse implements ClientModInitializer {
@@ -38,29 +39,26 @@ public final class Elytraverse implements ClientModInitializer {
                     Thread.ofPlatform().daemon().name("elytraverse-solver").factory());
     static Session active;
     static String lastResult;
-    static java.nio.file.Path lastDirectory;
+    static Path lastDirectory;
 
     static void notifyPlayer(Minecraft mc, String text) {
         notifyPlayer(mc, text, null);
     }
 
-    static void notifyPlayer(Minecraft mc, String text, String log) {
+    static void notifyPlayer(Minecraft mc, String text, Path directory) {
         if (mc.player == null) return;
         var message = Component.literal("§b[Elytraverse] §r" + text);
-        if (log != null) {
-            var path = "logs/elytraverse/" + log;
-            message.append(
-                    Component.literal(" §7[" + tr("chat.log") + "]")
-                            .withStyle(
-                                    style ->
-                                            style.withHoverEvent(
-                                                            new HoverEvent.ShowText(
-                                                                    Component.literal(
-                                                                            path + "\n" + tr("chat.copy"))))
-                                                    .withClickEvent(
-                                                            new ClickEvent.CopyToClipboard(path))));
-        }
+        if (directory != null) message.append(logLink(directory));
         mc.gui.hud.getChat().addClientSystemMessage(message);
+    }
+
+    static Component logLink(Path directory) {
+        String path = directory.toAbsolutePath().normalize().toString();
+        return Component.literal(" §7[" + tr("chat.log") + "]")
+                .withStyle(style -> style
+                        .withHoverEvent(new HoverEvent.ShowText(
+                                Component.literal(path + "\n" + tr("chat.copy"))))
+                        .withClickEvent(new ClickEvent.CopyToClipboard(path)));
     }
 
     static boolean local(Minecraft mc) {
@@ -257,7 +255,13 @@ public final class Elytraverse implements ClientModInitializer {
                                                                         .then(coords))));
                     }
                     var command = dispatcher.register(
-                            root.then(
+                            root.then(literal("log").executes(c -> {
+                                        var latest = Journal.latest;
+                                        notifyPlayer(c.getSource().getClient(),
+                                                latest == null ? tr("chat.no_log") : tr("chat.latest"), latest);
+                                        return latest == null ? 0 : 1;
+                                    }))
+                                    .then(
                                             literal("aim")
                                                     .executes(
                                                             c -> aim(c.getSource().getClient(), -1))

@@ -50,7 +50,9 @@ final class LayoutScreen extends Screen {
     public void extractRenderState(GuiGraphicsExtractor g, int x, int y, float t) {
         super.extractRenderState(g, x, y, t);
         g.centeredText(font, title, width / 2, height - 44, FlightHud.WHITE);
-        bar = FlightHud.bar(g, font, tr("layout.example"), FlightHud.MINT);
+        String sample = INSTANCE.diagnostics ? tr("layout.example")
+                : String.join("   ", tr("stage.cruise"), tr("hud.distance", 378), tr("hud.rockets", 1, 8));
+        bar = FlightHud.bar(g, font, sample, FlightHud.MINT);
         list = FlightHud.wheel(g, font, null);
     }
 
