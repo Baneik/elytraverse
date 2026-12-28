@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Pick a landing spot. Let your Elytra take you home.</strong><br>
-  Minecraft Java 1.21.1 / 1.21.11 / 26.2 / 26.3 / 26.4 / 26.4.1　·　Fabric　·　Single-player and multiplayer
+  Minecraft Java 1.21.1 / 1.21.11 / 26.2 / 26.3 / 26.4 / 26.4.1　·　Fabric client　·　Single-player and multiplayer
 </p>
 
 <p align="center">
@@ -30,14 +30,32 @@ Install [Fabric](https://fabricmc.net/use/installer/) for your Minecraft Java ve
 
 > **Automated flight carries a risk of crashes, injury and lost items.** The planner has limited time to check loaded terrain and cannot guarantee a safe landing. Take off with clear space overhead and ahead, away from lava and cliffs. Pick a wide, visible landing spot for your first flight. Flights consume rockets and wing durability. Stay at your computer and be ready to take over.
 
-All six builds support single-player worlds closed to LAN and regular multiplayer servers. Realms and LAN hosting are unsupported.
+### Flying on a server
 
-**Multiplayer** · Install the mod on your client only. On servers that allow automated flight, open **G → Flight → Server flight** each time you connect. **Exit on diversion** optionally disconnects after a confirmed alternate landing. It defaults to off. The server keeps running during menus and emergencies. Stay ready to take over.
+**All six builds support single-player worlds and multiplayer servers. Only the client needs Elytraverse.** You can’t use it on Realms or while hosting a world you’ve opened to LAN.
+
+Server flight is off by default. Check that the server allows automated flight, then enable **G → Flight → Server flight** each time you connect.
+
+You can’t pause a multiplayer world, so stay ready to take over. If you enable **Exit on diversion**, Elytraverse disconnects only after you come to a stop at an alternate landing spot. You stay connected when you reach your destination.
 
 ### Beyond the horizon
 
-A saved destination can be outside render distance. The planner predicts short sections of your flight using your current momentum and the terrain that has loaded so far. If the destination turns out to be obstructed or unsupported, Elytraverse first looks for a landing spot close to the requested coordinates.
+A saved destination can be outside render distance. Elytraverse adjusts your route as new chunks load. If the destination turns out to be obstructed or unsupported, it first looks for a landing spot close to the requested coordinates. It may still fail to find a route through complex caves.
 
 Open **Flight** to set a rocket limit or enable **Long-range glide** in the Overworld. Rockets can stay in your backpack, and a spare Elytra can take over when your wings wear out. Already airborne? Wait for unpowered flight to settle and choose a destination as usual.
 
-[Contributing](CONTRIBUTING.md) · [License · GPL-3.0-only](LICENSE)
+### How Elytraverse plans a flight
+
+When a ridge comes into view, Elytraverse simulates a few options. Can you glide over it at your current speed, or would it help to fire a rocket or fly around it? The mod carries out just the next step, then checks your position, speed and rocket thrust every game tick to adjust the route.
+
+All six builds share one planner. Three modules work together during each flight.
+
+| Module | Role |
+| --- | --- |
+| [Fabric integration](platforms/fabric/) | Reads loaded terrain, player state and equipment. Steers and fires rockets in the game. |
+| [Navigation](client/) | Manages destinations, runs a preflight simulation and compares the actual flight with the prediction. |
+| [Flight core](core/) | Simulates trajectories using the physics of your Minecraft version, checks for collisions and plans takeoff, cruise and landing. |
+
+---
+
+[Architecture and algorithms (中文)](docs/architecture/README.md) · [Contributing](CONTRIBUTING.md) · [License · GPL-3.0-only](LICENSE)
