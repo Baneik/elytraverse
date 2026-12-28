@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Pick a landing spot. Let your Elytra take you home.</strong><br>
-  Minecraft Java 26.2　·　Fabric　·　Single-player
+  Minecraft Java 1.21.1 / 1.21.11 / 26.2 / 26.3 / 26.4 / 26.4.1　·　Fabric　·　Single-player
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@ Take off from the mouth of a cave, clear the ridge and land back at your base. E
 
 ### First flight
 
-Install [Fabric](https://fabricmc.net/use/installer/) for Minecraft Java 26.2. Put the [Elytraverse JAR](docs/developer/build.md) and [Fabric API](https://modrinth.com/mod/fabric-api) for 26.2 in your instance’s `mods` folder. Equip an Elytra and pack plain rockets without explosion effects. The interface follows your game language and supports English and Simplified Chinese.
+Install [Fabric](https://fabricmc.net/use/installer/) for your Minecraft Java version. Put the matching [Elytraverse JAR](docs/developer/build.md) and [Fabric API](https://modrinth.com/mod/fabric-api) in your instance’s `mods` folder. Equip an Elytra and pack plain rockets without explosion effects. The interface follows your game language and supports English and Simplified Chinese.
 
 | | Default controls |
 | --- | --- |

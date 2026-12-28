@@ -2,7 +2,21 @@
 
 [从源码构建](build.md) · [评测口径](../../research/notes/evaluation.md)
 
-在项目根目录用 JDK 25 运行。Windows PowerShell 下将 `./gradlew` 替换为 `.\gradlew.bat`。每次只启动一个测试客户端。
+在项目根目录用 JDK 25 运行。Windows PowerShell 下将 `./gradlew` 替换为 `.\gradlew.bat`。每次只启动一个测试客户端。先确认目标在[版本表](build.md)中。以下自然地形批次可在全部目标运行，换版本只需更改 `-Pmc`。
+
+```sh
+./gradlew -Pmc=1.21.11 -PflightTest -PflightBatch=20261229 -PflightCount=3 -PflightLevel=1 runClient
+```
+
+读取 `platforms/fabric/mc-<版本>/build/trials/<批次>/batch.jsonl`。区分采样未找到起终点、预检拒飞、抵达、备降与接管。同一随机编号在不同版本可能采到不同坐标。详见[抽样与结果复核](../../research/notes/evaluation.md)。
+
+1.21 系列提供自然批次入口。可在批次命令中追加 `-PflightUi`，在第一轮出发前检验设置界面、接管键保存、长按选点和 Esc 取消。检查结果应出现 `Legacy navigation checks passed`。
+
+测试用 GLFW 窗口在创建前强制隐藏并禁用焦点，逐帧检查光标状态。26.3 开始切换到 SDL，单独阻断窗口显示、原生输入传递和鼠标抓取。全部测试客户端使用独立目录和静音音频输出。
+
+## 26 系列专项回归
+
+以下示例默认使用 26.2。其他 26 系列版本请同时替换 `-Pmc` 和任务名，例如 `./gradlew -Pmc=26.4.1 :fabric-26.4.1:runClient -PflightTest -PflightUi`。
 
 ```sh
 ./gradlew :fabric-26.2:runClient -PflightTest

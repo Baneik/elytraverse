@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>选好落点，剩下的路交给鞘翅。</strong><br>
-  Minecraft Java 26.2　·　Fabric　·　单人世界
+  Minecraft Java 1.21.1 / 1.21.11 / 26.2 / 26.3 / 26.4 / 26.4.1　·　Fabric　·　单人世界
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 
 ### 第一次起飞
 
-将 **Elytraverse** 和对应 26.2 的 [Fabric API](https://modrinth.com/mod/fabric-api) 放入 [Fabric](https://fabricmc.net/use/installer/) 实例的 `mods` 目录。还没有 JAR？[从源码构建](docs/developer/build.md)。穿好鞘翅，带上普通烟花，在开阔处站稳。
+将与你的游戏版本匹配的 **Elytraverse** 和 [Fabric API](https://modrinth.com/mod/fabric-api) 放入 [Fabric](https://fabricmc.net/use/installer/) 实例的 `mods` 目录。还没有 JAR？[从源码构建](docs/developer/build.md)。穿好鞘翅，带上普通烟花，在开阔处站稳。
 
 | | 操作 |
 | --- | --- |
