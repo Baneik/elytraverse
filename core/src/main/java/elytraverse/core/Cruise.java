@@ -1826,6 +1826,22 @@ public final class Cruise {
                 : rejected("UNKNOWN", unknown, attempts);
     }
 
+    // Entity removal and creation need not arrive at the same tick offset.
+    // At the end of the modeled window keep just one uncertain impulse. The
+    // next decision checks both branches and cannot ignite over a live rocket.
+    // Never extend hypothetical burns in static trials or forward simulations.
+    public Replay.Frame observeLive(Vec velocity) {
+        observe(velocity);
+        if (frame.mode() == Mode.GLIDE && frame.result() == Replay.Result.RUNNING
+                && frame.thrust() && frame.boostLeft() == 0 && frame.requested() > 0
+                && Guidance.dist(velocity, frame.velocity()) < 1e-6) {
+            var possible = current.world.possibleImpulse();
+            frame = possible.frame(frame.result());
+            current = new Next(possible, frame, current.lead);
+        }
+        return frame;
+    }
+
     public Replay.Frame observe(Vec velocity) {
         if (nominal == null) throw new IllegalStateException("missing decision");
         Next next = nominal;

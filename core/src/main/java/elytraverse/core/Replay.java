@@ -134,6 +134,14 @@ public final class Replay {
         return coast;
     }
 
+    Replay possibleImpulse() {
+        if (mode != Mode.GLIDE || !thrust || boostLeft != 0) throw new IllegalStateException();
+        var next = fork();
+        next.thrust = true;
+        next.boostLeft = 1;
+        return next;
+    }
+
     long queries() {
         return terrain.queries();
     }

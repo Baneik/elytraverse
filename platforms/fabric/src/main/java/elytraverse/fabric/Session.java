@@ -977,7 +977,7 @@ final class Session {
                         ? current()
                         : cruise == null
                                 ? cursor.observe(actual.p(), actual.v())
-                                : cruise.observe(actual.v());
+                                : cruise.observeLive(actual.v());
         if (cruise != null && cruise.ignitionHoldUntil() > hold)
             log.event(
                     "earlyCoast", "tick", frame.tick(), "nextIgnition", cruise.ignitionHoldUntil());

@@ -246,6 +246,35 @@ final class CruiseChecks {
         }
     }
 
+    private static void lateRemoval() {
+        for (int level = 1; level <= 3; level++) {
+            int maximum = (level + 1) * 10 + 11;
+            for (int extra : new int[] {0, 1, 4}) {
+                var task = task(320, 4);
+                var view = new Window(320);
+                var terrain = new Terrain(task.known(), view::read);
+                var pilot = new Cruise(task, terrain, level);
+                var sim = new Replay(task, terrain);
+                int onset = 7, duration = maximum + extra;
+                for (int tick = 1; tick <= onset + duration; tick++) {
+                    var d = pilot.decide(false);
+                    var c = d.command();
+                    require(c != null, "late removal " + tick + " " + d.status());
+                    require(c.actions().contains(Action.IGNITE) == (tick == 2), "overlapping rockets");
+                    var real = sim.frame(sim.step(c.look(), c.actions(), tick == 3,
+                            tick == onset ? duration : 0));
+                    var f = pilot.observeLive(real.velocity());
+                    require(f.position().equals(real.position()) && f.velocity().equals(real.velocity())
+                            && f.thrust() == real.thrust(), "late impulse " + tick);
+                    if (tick >= onset + maximum - 1)
+                        require(f.boostLeft() == (real.thrust() ? 1 : 0), "one uncertain tick");
+                    view.z = (int) Math.floor(real.position().z());
+                }
+                require(!pilot.awaitingCoast(), "confirmed end");
+            }
+        }
+    }
+
     private static void delayedImpulse() {
         var ground = task(320, 4);
         var air = new Scenario(ground.known(), new Start(Mode.GLIDE, new Vec(.5, 80, .5),
@@ -549,6 +578,7 @@ final class CruiseChecks {
     static void main() {
         steering();
         delayedImpulse();
+        lateRemoval();
         climbAroundDeck(14, 3, true);
         climbAroundDeck(14, 0, false);
         climbAroundDeck(90, 3, false);
