@@ -121,11 +121,20 @@ public final class Replay {
     // A server-side impulse can halve the upward velocity before the client
     // sees the rocket. Sweep the whole height interval on the horizontal
     // substep, anchored to the last client position at each tick.
-    Result checkLateral(Vec from, Vec move) {
+    Result checkLateral(Frame before, Vec move) {
         if (move.horizontal() <= .3) return Result.RUNNING;
+        var from = before.position();
         double serverY = from.y() + move.y();
-        double low = Math.min(serverY, position.y());
-        double height = Terrain.GLIDING + Math.abs(position.y() - serverY);
+        double otherY = position.y();
+        // Until thrust arrives the near-stationary coast is already checked
+        // by advance(). Pair the fast motion with heights from the earliest
+        // and latest possible impulses, not with a stationary player's feet.
+        if (before.awaitingThrust() && before.velocity().horizontal() <= .3) {
+            var recent = Physics.impulse(before.velocity(), Physics.prepare(before.look()));
+            otherY = from.y() + Physics.glide(recent, attitude, false).move().y();
+        }
+        double low = Math.min(serverY, otherY);
+        double height = Terrain.GLIDING + Math.abs(otherY - serverY);
         Hit hit = terrain.motion(from.withY(low), move.withY(0), height, null);
         return hit.kind() == Kind.CLEAR ? Result.RUNNING : violation(hit);
     }

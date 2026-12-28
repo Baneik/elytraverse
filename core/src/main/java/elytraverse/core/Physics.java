@@ -105,8 +105,12 @@ public final class Physics {
         Vec move = horizontal.scale(GLIDE_DRAG).withY(fall * 0.98f);
         if (!thrust) return new Step(move, move);
 
-        // The attached rocket changes momentum after this tick's displacement.
-        return new Step(move, move.scale(0.5).add(attitude.sight.scale(0.85)));
+        return new Step(move, impulse(move, attitude));
+    }
+
+    // The attached rocket changes momentum after this tick's displacement.
+    static Vec impulse(Vec move, Attitude attitude) {
+        return move.scale(0.5).add(attitude.sight.scale(0.85));
     }
 
     /** Flat ordinary ground. Tick 0 is the first contact, before any pose delay. */

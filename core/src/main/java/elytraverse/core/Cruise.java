@@ -625,7 +625,7 @@ public final class Cruise {
         if (result == Replay.Result.RUNNING && !sim.landed()) {
             if (state.lead != null) {
                 var probe = Physics.glide(state.lead, c.look(), true);
-                result = sim.checkLateral(state.frame.position(), probe.move());
+                result = sim.checkLateral(state.frame, probe.move());
                 if (state.frame.awaitingThrust() || state.frame.boostLeft() >
                         minimumBurn(state.frame.requested() - 1) + BURN_SPREAD - CLEARANCE_TICKS)
                     lead = probe.velocity();

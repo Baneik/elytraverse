@@ -909,7 +909,7 @@ final class CruiseChecks {
             if (tick == 1) continue;
             var server = Physics.glide(lead == null ? before.velocity() : lead, c.look(), true);
             lead = server.velocity();
-            var hit = sim.checkLateral(before.position(), server.move());
+            var hit = sim.checkLateral(before, server.move());
             require(hit == (tick == 8 ? Replay.Result.BLOCKED : Replay.Result.RUNNING),
                     "server corner " + tick + " " + hit);
         }
@@ -923,16 +923,35 @@ final class CruiseChecks {
         var sim = new Replay(input, map);
         var look = new Physics.Look(0, 0);
         sim.initial();
-        sim.step(look, Set.of(Action.JUMP));
-        var jump = sim.frame(Replay.Result.RUNNING);
+        var jump = sim.frame(sim.step(look, Set.of(Action.JUMP)));
         var ahead = Physics.glide(jump.velocity(), look, true);
         var launch = sim.frame(sim.step(look, Set.of(Action.DEPLOY, Action.IGNITE)));
         var client = sim.frame(sim.step(look, Set.of(), true, 0));
         var server = Physics.glide(ahead.velocity(), look, true);
         require(client.result() == Replay.Result.RUNNING && client.position().y() > 65
                 && launch.position().y() + server.move().y() < 65, "ignition heights straddle ledge");
-        require(sim.checkLateral(launch.position(), server.move()) == Replay.Result.BLOCKED,
+        require(sim.checkLateral(launch, server.move()) == Replay.Result.BLOCKED,
                 "early thrust hits the ledge below the client");
+
+        // With an upward impulse the moving player clears the ledge. The
+        // coasting one drops below the rim but is still in the launch column.
+        sim = new Replay(input, map);
+        sim.initial();
+        jump = sim.frame(sim.step(look, Set.of(Action.JUMP)));
+        var up = new Physics.Look(0, -60);
+        Vec lead = jump.velocity();
+        var coast = jump;
+        for (int tick = 2; tick <= 8; tick++) {
+            var before = coast;
+            coast = sim.frame(sim.step(up, tick == 2 ? Set.of(Action.DEPLOY, Action.IGNITE) : Set.of(),
+                    tick == 3, 0));
+            server = Physics.glide(lead, up, true);
+            lead = server.velocity();
+            require(coast.result() == Replay.Result.RUNNING
+                    && sim.checkLateral(before, server.move()) == Replay.Result.RUNNING,
+                    "coasting and powered heights must stay paired at " + tick);
+        }
+        require(coast.position().y() < 65 && coast.position().z() < .7, "stationary coast beside ledge");
     }
 
     private static void coveredDeparture() {
