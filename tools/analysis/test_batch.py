@@ -72,6 +72,18 @@ class BatchTest(unittest.TestCase):
         self.assertEqual((row["cell_observation"], row["cell_since"], row["cell_lead"]),
                          ("SOLID", 25, 7))
 
+    def test_repair_cannot_upgrade_wings(self):
+        self.manifest(self.trial, self.sites, self.end, {"done": 1})
+        retry = self.root / "retry"
+        retry.mkdir()
+        changed = dict(self.trial, unbreaking=3)
+        (retry / "batch.jsonl").write_text("\n".join(map(json.dumps, [
+            changed, self.sites, self.end, {"done": 1}])), encoding="utf-8")
+        with (patch.object(sys, "argv", ["batch", str(self.root), "--repair", str(retry)]),
+              contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_code):
+            batch.main()
+        self.assertEqual(exit_code.exception.code, 2)
+
     def test_repair_cannot_replace_an_attempt(self):
         self.manifest(self.trial, self.sites, dict(self.end, run="record", result="PLAN_UNKNOWN"), {"done": 1})
         with (patch.object(sys, "argv", ["batch", str(self.root), "--repair", str(self.root)]),

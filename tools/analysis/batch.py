@@ -222,7 +222,8 @@ def read_manifest(root):
 
 
 def analyze(root, case, jar=None):
-    row = dict(seed=case["seed"], **case["trial"], batch=root.name, outcome="UNTRIED", flags="")
+    row = dict(seed=case["seed"], **case["trial"], unbreaking=case.get("unbreaking", 0),
+               batch=root.name, outcome="UNTRIED", flags="")
     row["nominal_distance"] = row.pop("distance")
     sites = case.get("sites", {})
     for key, site in sites.items():
@@ -314,6 +315,7 @@ def main():
                 parser.error(f"Unexpected repair {key}")
             old_root, old = samples[key]
             if (old.get("result") != "SETUP_FAILED" or old["run"] or old["trial"] != case["trial"]
+                    or old.get("unbreaking", 0) != case.get("unbreaking", 0)
                     or old.get("wings", [432]) != case.get("wings", [432])):
                 parser.error(f"Cannot replace a flight or change inputs for {key}")
             for site in ("start", "goal"):

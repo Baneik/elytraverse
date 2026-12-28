@@ -45,6 +45,7 @@ final class Survey implements elytraverse.client.Preflight.View {
     final int count;
     final boolean live;
     final Integer cycleFloor;
+    final int wearBonus;
     final List<Edit> ranges = new ArrayList<>();
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
     private int x, z;
@@ -53,11 +54,12 @@ final class Survey implements elytraverse.client.Preflight.View {
     private int edits;
 
     Survey(ClientLevel level, Start start, Target target, Gear gear, int count, boolean live) {
-        this(level, start, target, gear, count, live, null);
+        this(level, start, target, gear, count, live, null, 0);
     }
 
     Survey(ClientLevel level, Start start, Target target, Gear gear, int count, boolean live,
-            Integer floor) {
+            Integer floor, int wearBonus) {
+        this.wearBonus = wearBonus;
         this.live = live;
         this.level = level;
         this.start = start;
@@ -267,7 +269,7 @@ final class Survey implements elytraverse.client.Preflight.View {
                 gear,
                 live ? target : new Terrain(bounds, this::read).resolve(target),
                 new Limits(
-                        live ? min(remainingTicks, (gear.durability() - 3) * 20) : 550,
+                        live ? min(remainingTicks, (gear.durability() - 3 + wearBonus) * 20) : 550,
                         count,
                         .35,
                         .2),

@@ -144,6 +144,10 @@ if (flightTest) {
         if (floor != null) loom.runs.client {
             vmArg '-Delytraverse.floor=' + Integer.parseInt(floor.toString())
         }
+        def unbreaking = project.findProperty('flightUnbreaking')
+        if (unbreaking != null) loom.runs.client {
+            vmArg '-Delytraverse.unbreaking=' + Integer.parseInt(unbreaking.toString())
+        }
         def wings = project.findProperty('flightWings')
         if (wings != null) loom.runs.client {
             vmArg '-Delytraverse.wings=' + wings.split(',').collect { Integer.parseInt(it) }.join(',')

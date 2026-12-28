@@ -35,6 +35,20 @@ public final class ClientChecks {
 
     public static void main(String... args) throws Exception {
         FlightLogChecks.run();
+        check(Unbreaking.bonus(427, 0) == 0 && Unbreaking.bonus(427, 4) == 0
+                && Unbreaking.bonus(-1, 3) == 0 && Unbreaking.bonus(5, 3) == 0
+                && Unbreaking.bonus(433, 3) == 0, "unknown or depleted wings");
+        // Independently computed binomial quantiles, excluding five points for swapping.
+        check(Unbreaking.bonus(427, 1) == 311 && Unbreaking.bonus(427, 2) == 652
+                && Unbreaking.bonus(427, 3) == 996 && Unbreaking.bonus(43, 3) == 51,
+                "conservative unbreaking estimates");
+        for (int d = 1; d <= 432; d++)
+            for (int level = 1; level <= 3; level++) {
+                int extra = Unbreaking.bonus(d, level);
+                check(extra >= Unbreaking.bonus(d - 1, level)
+                        && extra >= Unbreaking.bonus(d, level - 1)
+                        && extra < d * level, "monotonic, below average lifetime");
+            }
         var home = new Place("Home", 5, 76, -3, 0, null);
         check(home.withPin(2).matches("#2  home"), "pinned search");
         check(home.target().center().equals(new Vec(5.5, 76, -2.5)), "block center");

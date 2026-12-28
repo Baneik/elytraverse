@@ -2,16 +2,19 @@ package elytraverse.fabric;
 
 import static net.minecraft.world.entity.EquipmentSlot.CHEST;
 
+import elytraverse.client.Unbreaking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.EnchantmentEffectComponents;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.item.enchantment.Enchantments;
 
 /** Each retired pair keeps a margin for wear before the exchange reaches the server. */
-record WingSupply(int durability, int source, int launchLife) {
+record WingSupply(int durability, int source, int launchLife, int bonus) {
     static final int CHANGE_AT = 5;
     private static final int ARMOR = CHEST.getIndex(Inventory.INVENTORY_SIZE);
 
@@ -20,12 +23,22 @@ record WingSupply(int durability, int source, int launchLife) {
         return item.is(Items.ELYTRA) && GameData.canGlide(item);
     }
 
+    private static int bonus(ItemStack wings, int life) {
+        if (life <= CHANGE_AT || wings.is(ItemTags.ARMOR_ENCHANTABLE)) return 0;
+        for (var entry : wings.getEnchantments().entrySet())
+            if (entry.getKey().is(Enchantments.UNBREAKING))
+                return Unbreaking.bonus(life - CHANGE_AT, entry.getIntValue());
+        return 0;
+    }
+
     static WingSupply inspect(LocalPlayer player) {
         var inv = player.getInventory();
         int worn = wearing(player) ? Controls.wings(player) : 0;
+        int extra = bonus(player.getItemBySlot(CHEST), worn);
         var menu = player.inventoryMenu;
         int chest = menu.findSlot(inv, ARMOR).orElse(-1);
-        if (chest < 0 || !menu.getSlot(chest).mayPickup(player)) return new WingSupply(worn, -1, worn);
+        if (chest < 0 || !menu.getSlot(chest).mayPickup(player))
+            return new WingSupply(worn, -1, worn, extra);
         int source = -1, best = CHANGE_AT, budget = worn;
         for (int i = 0; i <= Inventory.INVENTORY_SIZE; i++) {
             int slot = i == Inventory.INVENTORY_SIZE ? Inventory.SLOT_OFFHAND : i;
@@ -38,6 +51,7 @@ record WingSupply(int durability, int source, int launchLife) {
             int life = item.getMaxDamage() - item.getDamageValue();
             if (life <= CHANGE_AT) continue;
             budget += life - CHANGE_AT;
+            extra += bonus(item, life);
             if (life > best) {
                 source = slot;
                 best = life;
@@ -45,8 +59,8 @@ record WingSupply(int durability, int source, int launchLife) {
         }
         // The first pair goes straight onto the chest, so only the subsequent
         // changes cost a wear margin. Previewing this state never moves an item.
-        if (worn == 0 && source >= 0) return new WingSupply(budget + CHANGE_AT, source, best);
-        return new WingSupply(budget, source, worn);
+        if (worn == 0 && source >= 0) return new WingSupply(budget + CHANGE_AT, source, best, extra);
+        return new WingSupply(budget, source, worn, extra);
     }
 
     // Remember just the exchange we own. The player may sort the pack,

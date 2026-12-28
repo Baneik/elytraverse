@@ -235,6 +235,10 @@ final class Session {
                 seen,
                 "estimate",
                 estimate,
+                "wearBonus",
+                survey.wearBonus,
+                "tickLimit",
+                task.limits().ticks(),
                 "evidence",
                 d.evidence(),
                 "points",
@@ -402,6 +406,7 @@ final class Session {
         return d.command();
     }
 
+    // Emergency landings must still be possible if every wear roll costs a point.
     private int availableLife() {
         return inventoryFree(mc) ? durability(true) : wings(player);
     }
@@ -596,7 +601,14 @@ final class Session {
         return live ? gear.durability() : gear.launchLife();
     }
 
+    private boolean matchesGear(WingSupply wings) {
+        return survey.live
+                ? wings.durability() == task.gear().durability() && wings.bonus() == survey.wearBonus
+                : wings.launchLife() == task.gear().durability();
+    }
+
     private Survey view(Target goal, int count, boolean glide, boolean live) {
+        var wings = WingSupply.inspect(player);
         return new Survey(
                 world,
                 new Start(
@@ -605,10 +617,11 @@ final class Session {
                         glide ? velocity(player) : Vec.ZERO,
                         look(player)),
                 goal,
-                new Gear(durability(live), count, 0),
+                new Gear(live ? wings.durability() : wings.launchLife(), count, 0),
                 count,
                 live,
-                floor);
+                floor,
+                live ? wings.bonus() : 0);
     }
 
     private void targetEvent(Target goal, int n, boolean live) {
@@ -926,7 +939,8 @@ final class Session {
             }
             boolean stocked =
                     survey.count == 0 || supply != null && supply.reconcile(player.getInventory());
-            if (durability(survey.live) != task.gear().durability() || !stocked) {
+            var gear = WingSupply.inspect(player);
+            if (!matchesGear(gear) || !stocked) {
                 stop("GEAR_CHANGED");
                 return;
             }
@@ -940,10 +954,9 @@ final class Session {
                     stop("INVENTORY_BUSY");
                     return;
                 }
-                var gear = WingSupply.inspect(player);
                 outfit = gear.dress(mc);
                 log.event("equip", "source", gear.source(), "equipped", outfit != null);
-                if (outfit == null || durability(survey.live) != task.gear().durability()) {
+                if (outfit == null || !matchesGear(WingSupply.inspect(player))) {
                     stop("WING_SWAP_FAILED");
                     return;
                 }

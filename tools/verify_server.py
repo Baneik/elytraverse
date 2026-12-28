@@ -232,18 +232,23 @@ def setup(server, name, index, sites, natural_rockets):
     stock = 2 if tunnel else 16
     outfit = name in ("outfit", "nearby-exit")
     wings = 0 if outfit else 8 if name == "swap" else 432
+    if name in ("worn", "unbreaking"):
+        wings = 48
     if sites:
         origin, goal = sites
         stock = natural_rockets
     else:
         distance = 150 if tunnel else {"main": 64, "offhand": 160, "pack": 320, "swap": 480,
                                        "outfit": 160, "nearby-exit": 384,
+                                       "worn": 1600, "unbreaking": 1600,
                                        "redirect": 320, "resume": 320, "correction": 320, "damage": 320}[name]
         origin, goal = dict(x=0, y=y, z=0), dict(x=0, y=y, z=distance)
     slot = {"offhand": "weapon.offhand", "pack": "inventory.0"}.get(name, "hotbar.0")
     if outfit:
         slot = "inventory.0"
     chest = "diamond_chestplate" if outfit else f"elytra[damage={432-wings}]"
+    if name == "unbreaking":
+        chest = f'elytra[damage={432-wings},enchantments={{"minecraft:unbreaking":3}}]'
     server.send("kill @e[type=minecraft:firework_rocket]", "clear @a",
                 f"item replace entity @a armor.chest with {chest}",
                 f"item replace entity @a {slot} with firework_rocket[fireworks={{flight_duration:1}}] {stock}")
@@ -357,11 +362,22 @@ def run(server, client, game, cases, args):
             errors.append(name + ": setup")
             continue
         summary = wait(game / "logs/elytraverse" / result["run"] / "summary.json", 12)
+        p = result["last"]
         expected = "DIVERTED" if name.startswith("divert") or exit_on_touch else "SUCCESS"
+        if name in ("worn", "unbreaking"):
+            bonus = 51 if name == "unbreaking" else 0
+            plan = summary["plan"]
+            if plan["wearBonus"] != bonus or plan["tickLimit"] != (trial["wings"] - 3 + bonus) * 20:
+                errors.append(name + ": incorrect wear budget")
+            if name == "worn":
+                expected = "PLAN_ESTIMATE_TIME"
+                if summary["ignitions"] or p["wings"] != trial["wings"] or summary.get("started"):
+                    errors.append(name + ": rejected route changed inventory or took off")
+            elif summary["ticks"] <= (trial["wings"] - 3) * 20:
+                errors.append(name + ": flight did not exceed plain wear budget")
         if name == "divert-cancel":
             expected = "CANCELLED"
             wait(game / f"{i}.touch", 1)
-        p = result["last"]
         print(name, result["reason"], "left", result["left"], "pos", p["p"], "wings", p["wings"],
               "stock", result["stock"], "used on last leg", summary["ignitions"], flush=True)
         if cases[name]:
@@ -453,7 +469,8 @@ def main():
     parser.add_argument("--server", choices=["vanilla", *PAPERCLIP], default="vanilla")
     checks = ["main", "offhand", "pack", "swap", "redirect", "resume", "divert", "divert-cancel", "divert-exit"]
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--cases", nargs="+", default=checks, choices=checks + ["outfit", "nearby-exit", "correction", "damage"])
+    source.add_argument("--cases", nargs="+", default=checks, choices=checks + [
+        "outfit", "nearby-exit", "correction", "damage", "worn", "unbreaking"])
     source.add_argument("--natural", type=Path, help="Use site pairs from a 26.2 batch.jsonl")
     parser.add_argument("--natural-rockets", type=int, help="Tier 1 rocket count for natural flights (default 16)")
     parser.add_argument("--terrain", type=Path, help="Reuse terrain from an isolated test world with the same seed")

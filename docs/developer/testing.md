@@ -10,6 +10,8 @@
 
 读取 `platforms/fabric/mc-<版本>/build/trials/<批次>/batch.jsonl`。区分采样未找到起终点、预检拒飞、抵达、备降与接管。同一随机编号在不同版本可能采到不同坐标。详见[抽样与结果复核](../../research/notes/evaluation.md)。
 
+自然批次可加 `-PflightUnbreaking=3` 使全部测试鞘翅携带耐久 III，默认 0，可取 0 至 3。批次清单中的 `unbreaking` 记录该等级。
+
 1.21 系列提供自然批次入口。可在批次命令中追加 `-PflightUi`，在第一轮出发前检验设置界面、接管键保存、长按选点和 Esc 取消。检查结果应出现 `Legacy navigation checks passed`。
 
 测试用 GLFW 窗口在创建前强制隐藏并禁用焦点，逐帧检查光标状态。26.3 开始切换到 SDL，单独阻断窗口显示、原生输入传递和鼠标抓取。全部测试客户端使用独立目录和静音音频输出。
@@ -59,6 +61,7 @@
 python tools/verify_server.py --accept-eula
 python tools/verify_server.py --accept-eula --rtt 100 --cases main pack divert-exit
 python tools/verify_server.py --accept-eula --rtt 125 --jitter 75 --cases outfit nearby-exit
+python tools/verify_server.py --accept-eula --rtt 125 --jitter 75 --cases worn unbreaking
 python tools/verify_server.py --accept-eula --rtt 200 --cases correction
 python tools/verify_server.py --accept-eula --tps 10 --rtt 125 --jitter 75 --cases main pack swap divert-exit
 python tools/verify_server.py --accept-eula --stall-ms 300 --rtt 100 --jitter 50 --cases main pack
@@ -68,6 +71,8 @@ python tools/verify_server.py --accept-eula --stall-at touch --stall-ms 600 --ca
 默认检查联机开关、地点保存、主手和副手点火、背包取用、备用鞘翅、空中改道、重新接手以及两种备降设置。备降用例在起飞后由服务端封闭通道。`divert-cancel` 在首次站稳后主动接管，确认复核结束之前不会断线。`divert-exit` 会断开连接，必须放在最后。额外的 `correction` 用服务端传送制造空中位置突变，检查立即交还控制且不暂停或退出。另可用 `damage` 注入 1 点撞墙伤害，验证接管和日志里的伤害类型。两项均需放在最后或单独运行。
 
 `outfit` 和 `nearby-exit` 从穿着钻石胸甲、背包内备有鞘翅和烟花的状态出发。前者正常抵达，后者在 384 格外的平地目标头顶放置障碍，核对目标首次预检尚未加载、改道分段、两段总消耗、着陆偏差及退出后重连的装备。退出用例放在最后。
+
+`worn` 与 `unbreaking` 在 1600 格平地航线上对照同样剩余 48 点耐久的鞘翅。前者应在地面因时限不足拒飞，后者带耐久 III，应在消耗超过原有 900 Tick 时间预算后站稳。核对剩余实际耐久和服务端库存，不要求每次随机损耗相同。
 
 ### Paper 和 Purpur
 

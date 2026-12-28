@@ -11,12 +11,14 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.projectile.FireworkRocketEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.Fireworks;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.*;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.WorldOptions;
@@ -36,6 +38,7 @@ public final class NaturalBatch implements ClientModInitializer {
     private final Integer stall = Integer.getInteger("elytraverse.stall");
     private final boolean sitesOnly = Boolean.getBoolean("elytraverse.sitesOnly");
     private boolean stalled;
+    private final int unbreaking = Integer.getInteger("elytraverse.unbreaking", 0);
     private final int[] wings = Arrays.stream(System.getProperty("elytraverse.wings", "432").split(","))
             .mapToInt(Integer::parseInt).toArray();
     private final Path root = FabricLoader.getInstance().getGameDir();
@@ -120,10 +123,11 @@ public final class NaturalBatch implements ClientModInitializer {
             throw new IllegalStateException("Unexpected batch directory");
         Settings.INSTANCE.diagnostics = true;
         Settings.INSTANCE.batch = true;
+        if (unbreaking < 0 || unbreaking > 3) throw new IllegalArgumentException("Unbreaking level");
         if (wings.length > 28 || Arrays.stream(wings).anyMatch(n -> n < 2 || n > 432))
             throw new IllegalArgumentException("Invalid wing stock");
         for (int n = first; n < first + count; n++)
-            write(Map.of("seed", seed, "trial", Trial.draw(seed, n), "wings", wings));
+            write(Map.of("seed", seed, "trial", Trial.draw(seed, n), "wings", wings, "unbreaking", unbreaking));
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
 
@@ -165,6 +169,9 @@ public final class NaturalBatch implements ClientModInitializer {
             for (int i = 0; i < wings.length; i++) {
                 var pair = new ItemStack(Items.ELYTRA);
                 pair.setDamageValue(pair.getMaxDamage() - wings[i]);
+                if (unbreaking > 0)
+                    pair.enchant(w.registryAccess().lookup(Registries.ENCHANTMENT).orElseThrow()
+                            .get(Enchantments.UNBREAKING).orElseThrow(), unbreaking);
                 if (i == 0) p.setItemSlot(EquipmentSlot.CHEST, pair);
                 else p.getInventory().setItem(8 + i, pair);
             }

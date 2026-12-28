@@ -70,6 +70,8 @@
 
 `nearby` 记录原目标 `requested`、替代点 `selected` 和触发原因。若在飞行中改选，会沿用改道分段。此时 `final_distance` 仍相对原目标，`diversion_distance` 相对备降点，两者均为水平距离。若随后又发生紧急备降，后者取最后选定的备降点。
 
+滚动规划的 `plan.wearBonus` 记录耐久附魔增加的 20 Tick 周期数，`plan.tickLimit` 为考虑总时限后的航段预算。回放的 `gear` 和逐拍的 `wings` 均保留实际耐久口径。
+
 `wingSwap` 记录备用槽、换翼前后耐久和交换结果。`reserve` 记录剩余时间和原目标滑翔复核，`coast` 记录故障后的过渡动作检查。`start.allowDiversion` 记录是否允许备降，`diversion` 记录触发原因、候选数、尝试次数、耗时和备降点。切换时同一个全局 Tick 可以有两条决策，先拒绝原航段，随后验证备降首拍。汇总表中的 `final_distance` 始终相对原目标，`diversion_distance` 相对备降点。复核备降时使用 `CruiseAudit` 加 `diversion.flight`，无动力段的等级参数可填 1。请使用与记录相同版本的模组复核决策。
 
 `launchWait` 记录起飞前首次等待客户端补算结束，`decision.reusedProbe` 表示直接采用预检决策。滚动导航仍按正常的 1、2 Tick 延迟预检。实际推力晚到时，若观测速度与同一动作的无推力结果相差小于 0.000001 格/Tick，保留原点火请求并记录 `lateThrust`。等待中禁止重复点火，每拍从新的滑翔状态复核完整推进窗口。请求后第 10 Tick 仍无推力则停止，报告 `PREFIX_THRUST_TIMEOUT`。碰撞、位置或速度检查仍可能更早中止。
