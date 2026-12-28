@@ -634,7 +634,7 @@ final class Session {
         int total = spent + current().requested();
         int remaining = survey.count - current().requested();
         String suffix = supply == null ? "" : supply.levels();
-        if (remaining != suffix.length() || remaining > 0 && !supply.matches(player.getInventory())) {
+        if (remaining != suffix.length() || remaining > 0 && !supply.reconcile(player.getInventory())) {
             notifyPlayer(mc, tr("chat.reroute_stock"));
             return;
         }
@@ -852,7 +852,7 @@ final class Session {
                 return;
             }
             boolean stocked =
-                    survey.count == 0 || supply != null && supply.matches(player.getInventory());
+                    survey.count == 0 || supply != null && supply.reconcile(player.getInventory());
             if (durability(survey.live) != task.gear().durability() || !stocked) {
                 stop("GEAR_CHANGED");
                 return;
@@ -871,7 +871,9 @@ final class Session {
         // Planned ignition goes through gameMode.useItem directly.
         discardClicks(mc.options.keyUse);
         discardClicks(mc.options.keyAttack);
-        if (unavailable() || wings(player) < 2) {
+        // LANDING starts only after verified contact. An armor mod may already
+        // have equipped a chestplate while the glide pose is still clearing.
+        if (unavailable() || (current().mode() != Mode.LANDING && wings(player) < 2)) {
             stop("PLAYER_CHANGED");
             return;
         }

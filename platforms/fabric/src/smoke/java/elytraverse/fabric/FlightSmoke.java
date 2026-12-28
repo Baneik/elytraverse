@@ -94,6 +94,7 @@ public final class FlightSmoke implements FabricClientGameTest {
                 ridge(ctx, world, new Ridge(0, 48, 90, 90, 245, 0, 3, 8));
                 resupply(ctx, world, Inventory.SELECTION_SIZE, 3);
                 resupply(ctx, world, Inventory.SLOT_OFFHAND, 2);
+                equipmentChanges(ctx, world);
                 creative(ctx, world);
                 ridge(ctx, world, new Ridge(0, 48, 90, 90, 245, 252, 3, 8));
             }
@@ -984,6 +985,90 @@ public final class FlightSmoke implements FabricClientGameTest {
                 || inv.getSelectedItem().getCount() != 3 || Controls.level(inv.getItem(0)) != 3
                 || inv.getItem(0).getCount() != 1)
             throw new AssertionError("creative inventory or selection changed");
+    }
+
+    // A refill can move the next authorized rocket to either hand. Allocation
+    // must be atomic: a partial match must not rewrite the remaining order.
+    private static void stockChecks(Inventory inv) {
+        var one = new ItemStack(Items.FIREWORK_ROCKET);
+        one.set(DataComponents.FIREWORKS, new Fireworks(1, List.of()));
+        var three = one.copyWithCount(3);
+        three.set(DataComponents.FIREWORKS, new Fireworks(3, List.of()));
+        inv.setItem(0, one);
+        inv.setItem(9, one.copyWithCount(2));
+        inv.setItem(10, three);
+        var supply = RocketSupply.rolling(RocketSupply.options(inv, 5), 5);
+        inv.setItem(0, ItemStack.EMPTY);
+        inv.setItem(9, ItemStack.EMPTY);
+        inv.setItem(Inventory.SLOT_OFFHAND, one.copyWithCount(2));
+        if (supply.reconcile(inv)) throw new AssertionError("double counted a merged stack");
+        inv.setItem(Inventory.SLOT_OFFHAND, one.copyWithCount(4));
+        inv.setItem(10, one.copyWithCount(4));
+        if (supply.reconcile(inv)) throw new AssertionError("substituted a different burn");
+        inv.setItem(10, three);
+        if (!supply.reconcile(inv) || supply.slot() != Inventory.SLOT_OFFHAND
+                || !supply.levels().equals("11133") || supply.remaining() != 5)
+            throw new AssertionError("refill changed the budget or burn order");
+        inv.setItem(Inventory.SLOT_OFFHAND, ItemStack.EMPTY);
+        inv.setItem(3, one);
+        inv.setItem(12, one.copyWithCount(2));
+        if (!supply.reconcile(inv) || supply.slot() != 3 || !supply.reconcile(inv))
+            throw new AssertionError("could not split a merged stack");
+    }
+
+    // Repeat the two-burn ridge with a hand refill in flight and an armor
+    // exchange immediately after verified contact, before the settle timer.
+    private static void equipmentChanges(ClientGameTestContext ctx, TestSingleplayerContext world) {
+        ctx.runOnClient(mc -> stockChecks(new Inventory(mc.player, new net.minecraft.world.entity.EntityEquipment())));
+        world.getServer().runOnServer(server -> {
+            var p = server.getPlayerList().getPlayers().getFirst();
+            p.teleportTo(.5, 160, .5);
+            p.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.ELYTRA));
+            var single = new ItemStack(Items.FIREWORK_ROCKET);
+            single.set(DataComponents.FIREWORKS, new Fireworks(3, List.of()));
+            p.setItemSlot(EquipmentSlot.MAINHAND, single);
+            p.getInventory().setItem(9, single.copyWithCount(31));
+            p.getInventory().setItem(4, new ItemStack(Items.DIAMOND_CHESTPLATE));
+        });
+        world.getConnection().waitForClientboundPackets();
+        ctx.waitTicks(35);
+        ctx.runOnClient(mc -> {
+            Settings.INSTANCE.cap = -1;
+            Elytraverse.depart(mc, new Place("Equipment", 0, 160, -160, 0, null));
+        });
+        ctx.waitFor(mc -> Elytraverse.lastResult != null
+                || mc.player.isFallFlying() && mc.player.getMainHandItem().isEmpty(), 400);
+        world.getServer().runOnServer(server -> {
+            var p = server.getPlayerList().getPlayers().getFirst();
+            p.setItemSlot(EquipmentSlot.OFFHAND, p.getInventory().removeItemNoUpdate(9));
+        });
+        ctx.waitFor(mc -> Elytraverse.lastResult != null
+                || Elytraverse.active.current().mode() == Scenario.Mode.LANDING, 600);
+        ctx.runOnClient(mc -> {
+            if (Elytraverse.lastResult != null) throw new AssertionError(Elytraverse.lastResult);
+            var inv = mc.player.getInventory();
+            int slot = EquipmentSlot.CHEST.getIndex(Inventory.INVENTORY_SIZE);
+            Game.swap(mc, mc.player.inventoryMenu.findSlot(inv, slot).orElseThrow(), 4);
+        });
+        ctx.waitFor(mc -> Elytraverse.lastResult != null, 100);
+        require(ctx, "SUCCESS");
+        world.getConnection().waitForClientboundPackets();
+        ctx.runOnClient(mc -> checkEquipment(mc.player.getInventory()));
+        world.getServer().runOnServer(server -> {
+            var inv = server.getPlayerList().getPlayers().getFirst().getInventory();
+            checkEquipment(inv);
+            inv.setItem(4, ItemStack.EMPTY);
+            inv.setItem(Inventory.SLOT_OFFHAND, ItemStack.EMPTY);
+        });
+        System.out.println("REFILL AND ARMOR VERIFIED");
+    }
+
+    private static void checkEquipment(Inventory inv) {
+        if (!inv.player.getItemBySlot(EquipmentSlot.CHEST).is(Items.DIAMOND_CHESTPLATE)
+                || !inv.getItem(4).is(Items.ELYTRA) || !inv.getItem(9).isEmpty()
+                || !inv.getSelectedItem().isEmpty() || inv.getSelectedSlot() != 0
+                || Controls.level(inv.player.getOffhandItem()) != 3 || inv.player.getOffhandItem().getCount() != 30)
+            throw new AssertionError("unexpected equipment after landing");
     }
 
     // The first stack runs out before the climb. Try a same-tier reserve in

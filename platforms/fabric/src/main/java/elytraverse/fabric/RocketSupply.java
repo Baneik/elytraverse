@@ -100,12 +100,42 @@ final class RocketSupply {
         return stacks.get(index).slot;
     }
 
-    boolean matches(Inventory inventory) {
+    boolean reconcile(Inventory inventory) {
         if (inventory.player.hasInfiniteMaterials() != reusable) return false;
         for (int i = index; i < stacks.size(); i++) {
             var source = stacks.get(i);
-            if (!ItemStack.matches(inventory.getItem(source.slot), source.expected)) return false;
+            if (!ItemStack.matches(inventory.getItem(source.slot), source.expected))
+                return relocate(inventory);
         }
+        return true;
+    }
+
+    // Refill mods may split or merge stacks, including the offhand. Reassign only
+    // the unspent order. Never substitute different components or increase the cap.
+    private boolean relocate(Inventory inventory) {
+        var candidates = options(inventory, -1).stream().flatMap(tier -> tier.stacks.stream()).toList();
+        var next = new ArrayList<Source>();
+        int[] reserved = new int[inventory.getContainerSize()];
+        int cursor = spent;
+        for (int i = index; i < stacks.size(); i++) {
+            var wanted = stacks.get(i);
+            for (var item : candidates) {
+                if (!ItemStack.isSameItemSameComponents(item.expected, wanted.expected)) continue;
+                int need = wanted.end - cursor;
+                int left = item.expected.getCount() - reserved[item.slot];
+                int count = reusable ? need : Math.min(need, left);
+                if (count == 0) continue;
+                reserved[item.slot] += count;
+                cursor += count;
+                // Fragments sharing a slot must also share its predicted count.
+                next.add(new Source(item.slot, item.expected, cursor));
+                if (cursor == wanted.end) break;
+            }
+            if (cursor != wanted.end) return false;
+        }
+        stacks.clear();
+        stacks.addAll(next);
+        index = 0;
         return true;
     }
 
@@ -129,7 +159,7 @@ final class RocketSupply {
         var player = mc.player;
         var inventory = player.getInventory();
         if (!player.isFallFlying()) return "USE_REJECTED";
-        if (remaining() <= 0 || !matches(inventory)) return "ROCKET_CHANGED";
+        if (remaining() <= 0 || !reconcile(inventory)) return "ROCKET_CHANGED";
         var source = stacks.get(index);
         if (!Controls.inventoryFree(mc)) return "INVENTORY_BUSY";
         String failure = fire(mc, log, source);
@@ -163,10 +193,11 @@ final class RocketSupply {
                     returnSlot = selected;
                     held = inventory.getItem(GameData.selected(inventory)).copy();
                 }
-                switched = source;
                 GameData.select(inventory, source.slot);
                 log.event("hotbar", "from", selected, "to", source.slot);
             }
+            // A refill may have replaced the prediction for our selected slot.
+            if (source.slot != selected || switched != null) switched = source;
             return use(mc, InteractionHand.MAIN_HAND, source.expected);
         }
 
