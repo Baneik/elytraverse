@@ -5,6 +5,14 @@ plugins {
 base.archivesName = 'elytraverse-core'
 tasks.withType(JavaCompile).configureEach { options.release = 21 }
 
+// Standalone replay and the mod must use the same model.
+def mc = gradle.minecraftTarget
+ext.physics = mc == '1.21.1' ? 'AXIS' : mc.startsWith('26.4') ? 'ROUNDED' : 'STANDARD'
+processResources {
+    inputs.property 'physics', physics
+    filesMatching('elytraverse/core/physics.txt') { expand(physics: physics) }
+}
+
 // The same entry point also runs without Gradle or a game installation.
 tasks.register('flightChecks', JavaExec) {
     dependsOn testClasses

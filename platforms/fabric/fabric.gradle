@@ -1,0 +1,282 @@
+def mc = gradle.minecraftTarget
+def remap = mc.startsWith('1.')
+def javaLevel = remap ? 21 : 25
+def loader = project.loaderVersion
+
+sourceSets.main {
+    java.srcDir '../src/main/java'
+    java.srcDir remap ? '../src/legacy/java' : '../src/modern/java'
+    if (!remap) java.srcDir mc.startsWith('26.4') ? '../src/extract/java' : '../src/delta/java'
+    if (mc != '1.21.1') java.srcDir '../src/events/java'
+    resources.srcDir '../src/main/resources'
+}
+
+base.archivesName = 'elytraverse'
+
+repositories {
+    maven {
+        url = 'https://maven.terraformersmc.com/releases/'
+        content { includeGroup 'com.terraformersmc' }
+    }
+}
+
+dependencies {
+    implementation project(':core')
+    implementation project(':client')
+    minecraft "com.mojang:minecraft:$mc"
+    if (remap) mappings loom.officialMojangMappings()
+    def runtime = remap ? 'modImplementation' : 'implementation'
+    add(runtime, "net.fabricmc:fabric-loader:$loader")
+    add(runtime, "net.fabricmc.fabric-api:fabric-api:$apiVersion")
+    add(remap ? 'modCompileOnly' : 'compileOnly', "com.terraformersmc:modmenu:$menuVersion") {
+        transitive = false
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = javaLevel
+}
+
+// Ship one installable mod, with no test classes or extra runtime jars.
+def artifactTask = remap ? 'remapJar' : 'jar'
+tasks.named(artifactTask) {
+    archiveVersion = project.version.toString() + "+mc$mc-fabric"
+}
+tasks.named('jar') {
+    from project(':core').sourceSets.main.output
+    from project(':client').sourceSets.main.output
+}
+
+def flightTest = project.hasProperty('flightTest')
+def navigation = project.hasProperty('flightUi')
+def dataVersion = project.worldVersion
+def sdl = !remap && mc != '26.2'
+def isolation = ['HiddenClientMixin', 'TestInputMixin']
+if (sdl) isolation += ['NativeEventsMixin', 'PointerMixin', 'WindowGuardMixin']
+if (mc.startsWith('26.4')) isolation += ['ShowMixin', 'CursorMixin']
+def batch = project.findProperty('flightBatch')
+def endurance = project.hasProperty('flightEndurance')
+if (endurance && !flightTest) throw new GradleException('flightEndurance requires -PflightTest')
+if (batch != null && !flightTest) throw new GradleException('flightBatch requires -PflightTest')
+def modVersion = project.version.toString()
+processResources {
+    inputs.property 'game', mc
+    inputs.property 'loader', loader
+    inputs.property 'version', modVersion
+    inputs.property 'flightTest', flightTest
+    inputs.property 'realtime', batch != null
+    inputs.property 'navigation', navigation
+    doLast {
+        def metadata = new File(destinationDir, 'fabric.mod.json')
+        def mod = new groovy.json.JsonSlurper().parse(metadata)
+        mod.version = modVersion
+        mod.depends.minecraft = mc
+        mod.depends.fabricloader = ">=$loader"
+        mod.depends.java = ">=$javaLevel"
+        def config = new File(destinationDir, 'elytraverse.mixins.json')
+        def mixins = new groovy.json.JsonSlurper().parse(config)
+        if (remap) mixins.client += 'ProjectionFov'
+        mixins.compatibilityLevel = "JAVA_$javaLevel"
+        if (flightTest) {
+            if (remap && navigation) mod.entrypoints.client << 'elytraverse.fabric.LegacyInputChecks'
+            if (batch != null) mod.entrypoints.client << 'elytraverse.fabric.NaturalBatch'
+            else mod.entrypoints['fabric-client-gametest'] = ['elytraverse.fabric.FlightSmoke']
+            mixins.client += isolation
+        }
+        config.setText(groovy.json.JsonOutput.toJson(mixins), 'UTF-8')
+        metadata.setText(groovy.json.JsonOutput.toJson(mod), 'UTF-8')
+    }
+}
+
+// Exercise the client in a disposable game directory. Never include the harness in release jars.
+if (flightTest) {
+    if (remap && batch == null) throw new GradleException('Use -PflightBatch=<seed> on 1.21.x')
+    def directory = navigation ? 'build/navigation' : 'build/smoke'
+    def language = project.findProperty('flightLanguage')
+    if (language != null) {
+        if (remap || !navigation || !(language in ['en_us', 'zh_cn']))
+            throw new GradleException('flightLanguage requires flightUi and en_us or zh_cn')
+        directory = "build/navigation-${language}"
+        loom.runs.client { vmArg "-Delytraverse.language=${language}" }
+    }
+    def seed = project.findProperty('flightSeed')
+    def distance = project.findProperty('flightDistance')
+    def angle = project.findProperty('flightAngle')
+    def origin = project.findProperty('flightOrigin')
+    def offset = project.findProperty('flightOffset')
+    def goal = project.findProperty('flightGoal')
+    def tier = project.findProperty('flightLevel')
+    if (endurance) {
+        if (batch != null || navigation || seed != null || project.hasProperty('flightAir'))
+            throw new GradleException('Run flightEndurance alone')
+        directory = "build/endurance/${UUID.randomUUID()}"
+    }
+    if (batch != null) {
+        def worldSeed = Long.parseLong(batch.toString())
+        def count = Integer.parseInt((project.findProperty('flightCount') ?: '18').toString())
+        def first = Integer.parseInt((project.findProperty('flightFirst') ?: '0').toString())
+        if (count < 1 || count > 1000 || first < 0 || first > 1000000 || (navigation && !remap) || seed != null)
+            throw new GradleException('Invalid batch range or incompatible smoke options')
+        directory = "build/trials/${worldSeed}-${first}-${UUID.randomUUID()}"
+        loom.runs.client {
+            vmArg "-Delytraverse.batch=${worldSeed}"
+            if (project.hasProperty('flightStall')) {
+                def stall = Integer.parseInt(project.flightStall.toString())
+                if (stall < 0 || stall > 1000) throw new GradleException('flightStall expects 0..1000 ms')
+                vmArg "-Delytraverse.stall=${stall}"
+            }
+            vmArg "-Delytraverse.count=${count}"
+            vmArg "-Delytraverse.first=${first}"
+            if (distance != null) vmArg '-Delytraverse.distance=' + Integer.parseInt(distance.toString())
+            if (tier != null) vmArg '-Delytraverse.level=' + Integer.parseInt(tier.toString())
+        }
+        def floor = project.findProperty('flightFloor')
+        if (floor != null) loom.runs.client {
+            vmArg '-Delytraverse.floor=' + Integer.parseInt(floor.toString())
+        }
+        def wings = project.findProperty('flightWings')
+        if (wings != null) loom.runs.client {
+            vmArg '-Delytraverse.wings=' + wings.split(',').collect { Integer.parseInt(it) }.join(',')
+        }
+    }
+    sourceSets.main.java.srcDir 'src/smoke/java'
+    if (!remap) sourceSets.main.java.srcDir '../src/smoke/java'
+    if (remap) sourceSets.main.java.srcDir '../src/legacyTest/java'
+    else sourceSets.main.java.srcDir '../src/modernTest/java'
+    sourceSets.main.java.srcDir '../src/batch/java'
+    if (sdl) sourceSets.main.java.srcDir '../src/sdlTest/java'
+    if (mc.startsWith('26.4')) sourceSets.main.java.srcDir '../src/extractTest/java'
+    // Extra study sources can survive incremental compilation when switching
+    // back to a release build. Keep the smoke output off the jar's class path.
+    sourceSets.main.java.destinationDirectory.set(layout.buildDirectory.dir('classes/java/smoke'))
+    tasks.named('compileJava') {
+        source rootProject.fileTree('core/src/test/java') {
+            include '**/CavernStudy.java', '**/EnclosureStudy.java'
+        }
+    }
+    loom.runs.client {
+        runDir directory
+        environmentVariable 'ALSOFT_DRIVERS', 'null'
+        if (batch != null) return
+        vmArg '-Dfabric.client.gametest'
+        vmArg '-Dfabric.client.gametest.modid=elytraverse'
+        vmArg '-Dfabric.client.gametest.testModResourcesPath=' + file(directory)
+        if (endurance) vmArg '-Delytraverse.endurance=true'
+        if (navigation) vmArg '-Delytraverse.ui=true'
+        if (project.hasProperty('flightAir')) vmArg '-Delytraverse.air=true'
+        if (project.hasProperty('flightRelief')) vmArg '-Delytraverse.relief=true'
+        if (project.hasProperty('flightEnclosure')) vmArg '-Delytraverse.enclosure=true'
+        if (project.hasProperty('flightSurfaces')) vmArg '-Delytraverse.surfaces=true'
+        if (project.hasProperty('flightCaverns')) {
+            vmArg '-Delytraverse.caverns=true'
+            if (project.hasProperty('flightGlide')) {
+                if (!project.hasProperty('flightFeet')) throw new GradleException('flightGlide requires flightFeet')
+                vmArg '-Delytraverse.glide=true'
+            }
+            if (project.hasProperty('flightFeet')) {
+                def feet = project.flightFeet.toString().split(',').collect { Double.parseDouble(it) }
+                if (feet.size() != 3 || !feet.every { Double.isFinite(it) } || goal == null)
+                    throw new GradleException('flightFeet needs x,y,z and a flightGoal')
+                vmArg '-Delytraverse.feet=' + feet.join(',')
+            }
+            vmArg '-Delytraverse.count=' + Integer.parseInt((project.findProperty('flightCount') ?: '0').toString())
+            vmArg '-Delytraverse.first=' + Integer.parseInt((project.findProperty('flightFirst') ?: '0').toString())
+        }
+        if (project.hasProperty('flightRecovery')) vmArg '-Delytraverse.recovery=true'
+        if (project.hasProperty('flightCaverns') || project.hasProperty('flightSight'))
+            vmArg '-Delytraverse.sight=' + Integer.parseInt((project.findProperty('flightSight') ?: '12').toString())
+        if (project.hasProperty('flightSettle')) vmArg '-Delytraverse.settle=' + Integer.parseInt(project.flightSettle.toString())
+        if (seed != null) vmArg '-Delytraverse.seed=' + Long.parseLong(seed.toString())
+        if (distance != null) vmArg '-Delytraverse.distance=' + Integer.parseInt(distance.toString())
+        if (angle != null) vmArg '-Delytraverse.angle=' + Integer.parseInt(angle.toString())
+        if (origin != null) vmArg '-Delytraverse.origin=' + origin.split(',').collect { Integer.parseInt(it) }.join(',')
+        if (offset != null) {
+            def parts = offset.split(',').collect { Double.parseDouble(it) }
+            if (parts.size() != 2 || !parts.every { it >= 0 && it < 1 })
+                throw new GradleException('flightOffset expects two fractions in [0, 1)')
+            vmArg '-Delytraverse.offset=' + parts.join(',')
+        }
+        if (goal != null) vmArg '-Delytraverse.goal=' + goal.split(',').collect { Integer.parseInt(it) }.join(',')
+        if (tier != null) vmArg '-Delytraverse.level=' + Integer.parseInt(tier.toString())
+        if (project.hasProperty('flightDivert')) vmArg '-Delytraverse.divert=true'
+    }
+    tasks.named('runClient').configure {
+        doFirst {
+            def resources = sourceSets.main.output.resourcesDir
+            def cfg = new groovy.json.JsonSlurper().parse(new File(resources, 'elytraverse.mixins.json'))
+            if (!cfg.required || !cfg.client.containsAll(isolation))
+                throw new GradleException('Missing test isolation')
+            def root = file(directory)
+            root.mkdirs()
+            if (batch != null || endurance) {
+                if (new File(root, 'saves').exists()) throw new GradleException('Expected a fresh test directory')
+                println "Elytraverse ${endurance ? 'endurance' : 'batch'} directory ${root.name}"
+            }
+            if (remap && !new File(resources, 'fabric.mod.json').text.contains('NaturalBatch'))
+                throw new GradleException('Missing isolated batch entrypoint')
+            def options = ["version:$dataVersion", 'onboardAccessibility:false', 'pauseOnLostFocus:false',
+                           'fullscreen:false', 'soundCategory_master:0.0']
+            if (language != null) options += "lang:$language"
+            if (batch != null || endurance) {
+                options += ['tutorialStep:none', 'renderDistance:7', 'simulationDistance:7', 'maxFps:60']
+            }
+            if (sdl || language != null || batch != null || endurance)
+                new File(root, 'options.txt').setText(options.join('\n') + '\n', 'UTF-8')
+        }
+    }
+    tasks.jar.enabled = false
+    if (remap) tasks.named(artifactTask) { enabled = false }
+}
+
+if (!flightTest) {
+    def expectedModel = project(':core').physics
+    tasks.register('verifyMod') {
+        dependsOn artifactTask
+        def artifact = tasks.named(artifactTask).flatMap { it.archiveFile }
+        inputs.file(artifact)
+        inputs.property 'expectedModel', expectedModel
+        doLast {
+            new java.util.zip.ZipFile(artifact.get().asFile).withCloseable { zip ->
+                def paths = zip.entries().collect { it.name }
+                def required = ['LICENSE', 'assets/elytraverse/icon.png',
+                    'assets/elytraverse/lang/en_us.json', 'assets/elytraverse/lang/zh_cn.json',
+                    'elytraverse/core/physics.txt', 'elytraverse/core/Cruise.class', 'elytraverse/client/Preflight.class',
+                    'elytraverse/fabric/Elytraverse.class', 'elytraverse/fabric/mixin/MovementMixin.class']
+                if (!paths.containsAll(required)) throw new GradleException("Missing entries: " + (required - paths))
+                def model = zip.getInputStream(zip.getEntry('elytraverse/core/physics.txt')).getText('UTF-8').trim()
+                if (model != expectedModel)
+                    throw new GradleException("Wrong flight model for $mc: $model")
+                def leaks = paths.findAll { it ==~ /.*(Smoke|Checks|Study|HiddenClientMixin|TestInputMixin|NativeEventsMixin|PointerMixin|WindowGuardMixin|ShowMixin|CursorMixin|BatchWorld|NaturalBatch|NaturalTrials).*\.class/ }
+                if (leaks) throw new GradleException("Test code in release: " + leaks)
+                def readJson = { name ->
+                    zip.getInputStream(zip.getEntry(name)).withCloseable { new groovy.json.JsonSlurper().parse(it) }
+                }
+                def english = readJson('assets/elytraverse/lang/en_us.json')
+                def chinese = readJson('assets/elytraverse/lang/zh_cn.json')
+                if (english.isEmpty() || english.keySet() != chinese.keySet())
+                    throw new GradleException('English and Chinese translation keys differ')
+                english.each { key, value ->
+                    def other = chinese[key]
+                    if ([value, other].any { !(it instanceof String) || it.isBlank() ||
+                            it.replace('%%', '').replace('%s', '').contains('%') } ||
+                            value.count('%s') != other.count('%s'))
+                        throw new GradleException("Invalid translation or placeholders for ${key}")
+                }
+                def meta = readJson('fabric.mod.json')
+                def mixins = readJson('elytraverse.mixins.json')
+                if (meta.depends.java != ">=$javaLevel" || meta.depends.fabricloader != ">=$loader" ||
+                        mixins.compatibilityLevel != "JAVA_$javaLevel" || !mixins.required ||
+                        mixins.client.contains('ProjectionFov') != remap)
+                    throw new GradleException('Invalid platform dependencies or mixins')
+                if (meta.version != modVersion || meta.id != 'elytraverse' ||
+                        meta.license != 'GPL-3.0-only' || meta.depends.minecraft != mc ||
+                        meta.entrypoints.client != ['elytraverse.fabric.Elytraverse'] ||
+                        meta.entrypoints.containsKey('fabric-client-gametest') ||
+                        !mixins.client.every { paths.contains(mixins.package.replace('.', '/') + '/' + it + '.class') })
+                    throw new GradleException('Invalid release metadata')
+            }
+        }
+    }
+    tasks.named('check') { dependsOn verifyMod }
+}

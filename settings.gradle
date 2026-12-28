@@ -6,7 +6,7 @@ pluginManagement {
     }
     resolutionStrategy {
         eachPlugin {
-            if (requested.id.id == "net.fabricmc.fabric-loom") {
+            if (requested.id.id in ["net.fabricmc.fabric-loom", "net.fabricmc.fabric-loom-remap"]) {
                 useModule("net.fabricmc:fabric-loom:${requested.version}")
             }
         }
@@ -14,8 +14,12 @@ pluginManagement {
 }
 rootProject.name = "elytraverse"
 
+def mc = providers.gradleProperty('mc').getOrElse('26.2')
+if (!(mc in ['26.2', '26.3', '26.4', '26.4.1', '1.21.11', '1.21.1']))
+    throw new GradleException("Unsupported Minecraft target: $mc")
+gradle.ext.minecraftTarget = mc
 include 'core', 'client'
 if (!providers.gradleProperty('coreOnly').isPresent()) {
-    include 'fabric-26.2'
-    project(':fabric-26.2').projectDir = file('platforms/fabric/mc-26.2')
+    include "fabric-$mc"
+    project(":fabric-$mc").projectDir = file("platforms/fabric/mc-$mc")
 }

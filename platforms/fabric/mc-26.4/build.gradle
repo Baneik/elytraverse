@@ -1,0 +1,9 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.19.7'
+}
+
+ext.worldVersion = 5136
+ext.loaderVersion = '0.20.1'
+ext.apiVersion = '0.170.1+26.4.1'
+ext.menuVersion = '22.0.0-rc.3'
+apply from: '../fabric.gradle'

@@ -1,0 +1,9 @@
+plugins {
+    id 'net.fabricmc.fabric-loom-remap' version '1.19.7'
+}
+
+ext.worldVersion = 3955
+ext.loaderVersion = '0.19.3'
+ext.apiVersion = '0.116.19+1.21.1'
+ext.menuVersion = '11.0.5'
+apply from: '../fabric.gradle'
