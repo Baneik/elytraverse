@@ -183,3 +183,34 @@ maxFps:60
     }
     tasks.jar.enabled = false
 }
+
+if (!flightTest) {
+    tasks.register('verifyMod') {
+        dependsOn jar
+        def artifact = tasks.named('jar').flatMap { it.archiveFile }
+        inputs.file(artifact)
+        doLast {
+            new java.util.zip.ZipFile(artifact.get().asFile).withCloseable { zip ->
+                def paths = zip.entries().collect { it.name }
+                def required = ['LICENSE', 'assets/elytraverse/icon.png',
+                    'elytraverse/core/Cruise.class', 'elytraverse/client/Preflight.class',
+                    'elytraverse/fabric/Elytraverse.class', 'elytraverse/fabric/mixin/MovementMixin.class']
+                if (!paths.containsAll(required)) throw new GradleException("Missing entries: " + (required - paths))
+                def leaks = paths.findAll { it ==~ /.*(Smoke|Checks|Study|HiddenClientMixin|TestInputMixin|NaturalBatch|NaturalTrials).*\.class/ }
+                if (leaks) throw new GradleException("Test code in release: " + leaks)
+                def readJson = { name ->
+                    zip.getInputStream(zip.getEntry(name)).withCloseable { new groovy.json.JsonSlurper().parse(it) }
+                }
+                def meta = readJson('fabric.mod.json')
+                def mixins = readJson('elytraverse.mixins.json')
+                if (meta.version != modVersion || meta.id != 'elytraverse' ||
+                        meta.license != 'GPL-3.0-only' || meta.depends.minecraft != '26.2' ||
+                        meta.entrypoints.client != ['elytraverse.fabric.Elytraverse'] ||
+                        meta.entrypoints.containsKey('fabric-client-gametest') ||
+                        !mixins.client.every { paths.contains(mixins.package.replace('.', '/') + '/' + it + '.class') })
+                    throw new GradleException('Invalid release metadata')
+            }
+        }
+    }
+    tasks.named('check') { dependsOn verifyMod }
+}

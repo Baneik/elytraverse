@@ -10,7 +10,7 @@ tasks.register('flightChecks', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'elytraverse.core.Checks'
-    workingDir rootProject.file('testing/scenarios')
+    workingDir rootProject.projectDir
     maxHeapSize = '768m'
 }
 tasks.named('test') {

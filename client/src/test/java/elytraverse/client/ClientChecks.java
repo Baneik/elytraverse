@@ -37,7 +37,7 @@ public final class ClientChecks {
         var home = new Place("Home", 5, 76, -3, 0, null);
         check(home.withPin(2).matches("#2  home"), "pinned search");
         check(home.target().center().equals(new Vec(5.5, 76, -2.5)), "block center");
-        var task = Scenario.parseTask(Files.readString(Path.of("tasks", "glide.task")));
+        var task = Scenario.parseTask(Files.readString(Path.of("testing/scenarios/tasks", "glide.task")));
         var world = new World();
         var probe = Preflight.plan(world, task, "", null);
         check(probe.matches(world) && !probe.cells().isEmpty(), "record consulted cells");

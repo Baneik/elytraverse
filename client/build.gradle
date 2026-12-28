@@ -10,7 +10,7 @@ tasks.register('clientChecks', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'elytraverse.client.ClientChecks'
-    workingDir rootProject.file('testing/scenarios')
+    workingDir rootProject.projectDir
 }
 tasks.named('test') {
     dependsOn clientChecks

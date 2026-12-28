@@ -211,7 +211,7 @@ public final class EnduranceChecks {
                 "lost short, height-gaining pull-out");
         check(next(v, 460, 0, FLOOR, 465) == null, "accepted overshoot above roof");
 
-        var input = Files.readString(Path.of("tasks/endurance.task"));
+        var input = Files.readString(Path.of("testing/scenarios/tasks/endurance.task"));
         live(input);
         complete(input, () -> FIXED);
         floors(input);

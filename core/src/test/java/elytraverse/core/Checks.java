@@ -15,7 +15,7 @@ import static elytraverse.core.Replay.Result.*;
 
 public final class Checks {
     private static String example(String name) throws IOException {
-        return Files.readString(Path.of("examples", name + ".flight"));
+        return Files.readString(Path.of("testing/scenarios/examples", name + ".flight"));
     }
 
     private static void check(boolean ok, String message) {

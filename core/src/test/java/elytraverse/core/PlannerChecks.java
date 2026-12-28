@@ -22,7 +22,7 @@ public final class PlannerChecks {
     static final List<String> ROUTES = List.of("air", "climb", "detour", "exit", "glide");
 
     static String read(String name) throws IOException {
-        return Files.readString(Path.of("tasks", name + ".task"));
+        return Files.readString(Path.of("testing/scenarios/tasks", name + ".task"));
     }
 
     private static void check(boolean valid, String message) {
