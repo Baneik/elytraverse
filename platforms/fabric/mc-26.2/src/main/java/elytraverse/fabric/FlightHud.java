@@ -3,6 +3,7 @@ package elytraverse.fabric;
 import elytraverse.core.Scenario;
 import elytraverse.core.Vec;
 
+import static elytraverse.fabric.Messages.tr;
 import static elytraverse.fabric.Settings.INSTANCE;
 
 import static java.lang.Math.*;
@@ -52,7 +53,13 @@ final class FlightHud {
         for (int i = -2; i <= 2; i++) {
             String label =
                     wheel == null
-                            ? new String[] {"#3  营地", "农场", "取消", "#1  主城", "#2  雪原"}[i + 2]
+                            ? switch (i) {
+                                case -2 -> "#3  " + tr("layout.camp");
+                                case -1 -> tr("layout.farm");
+                                case 0 -> tr("common.cancel");
+                                case 1 -> "#1  " + tr("layout.city");
+                                default -> "#2  " + tr("layout.snow");
+                            }
                             : wheel.row(i);
             if (label == null) continue;
             boolean cancel = wheel == null ? i == 0 : wheel.cancelRow(i);
@@ -82,6 +89,19 @@ final class FlightHud {
         return new Box(x, y, b.w, b.h);
     }
 
+    // Keep the takeover instruction intact even when a long destination fills the bar.
+    static String status(Font font, int width, String state, String distance, int tick,
+            String rockets, String estimate, String takeover) {
+        String full = String.join("   ", state, distance, "T" + tick, rockets, estimate, takeover);
+        if (font.width(full) <= width) return full;
+        String compact = String.join("   ", state, distance, rockets, takeover);
+        if (font.width(compact) <= width) return compact;
+        String controls = rockets + "   " + takeover;
+        int room = width - font.width("   " + controls);
+        if (room < font.width("…")) return font.width(controls) <= width ? controls : takeover;
+        return fit(font, state, room) + "   " + controls;
+    }
+
     static void render(GuiGraphicsExtractor g) {
         var mc = Minecraft.getInstance();
         if (mc.gui.screen() != null || mc.gui.hud.isHidden() || mc.player == null) return;
@@ -93,54 +113,46 @@ final class FlightHud {
             String text;
             if (s.automatic()) {
                 int tenths = (int) ceil(s.remainingDelay() / 2.);
-                String timer = tenths == 0 ? "预检中" : tenths / 10 + "." + tenths % 10 + " 秒后起飞";
-                text =
-                        timer
-                                + "  ·  请勿移动  ·  "
-                                + FlightKeys.INTERRUPT.instruction()
-                                + " 取消  |  "
-                                + s.point.name();
+                String timer =
+                        tenths == 0
+                                ? tr("hud.checking")
+                                : tr("hud.countdown", tenths / 10 + "." + tenths % 10);
+                String cancel = FlightKeys.INTERRUPT.instruction();
+                text = tr("hud.wait", timer, cancel);
+                if (font.width(text) > g.guiWidth() - 34) text = tr("hud.wait_short", timer, cancel);
+                text += "  |  " + s.point.name();
             } else
                 text =
                         s.preview == null
-                                ? "正在预检  ·  请勿移动"
-                                : (s.survey.live ? "起飞段" : "静态预览")
-                                        + "  ·  "
-                                        + FlightKeys.DESTINATION.instruction()
-                                        + " 起飞  ·  "
-                                        + FlightKeys.INTERRUPT.instruction()
-                                        + " 取消";
+                                ? tr("hud.check")
+                                : tr("hud.preview",
+                                        s.survey.live ? tr("hud.launch") : tr("hud.static"),
+                                        FlightKeys.DESTINATION.instruction(),
+                                        FlightKeys.INTERRUPT.instruction());
             bar(g, font, text, GOLD);
         } else if (INSTANCE.detail != 2) {
             var f = s.current();
             String state =
                     s.pendingDestination().isEmpty()
                             ? s.stage()
-                            : "待改道 · " + s.pendingDestination();
-            if (INSTANCE.detail == 0)
-                state +=
-                        "   "
-                                + (int) ceil(s.task.target().distance(Controls.position(mc.player)))
-                                + " 格   T"
-                                + f.tick();
+                            : tr("hud.pending", s.pendingDestination());
+            String distance = INSTANCE.detail == 0
+                    ? tr("hud.distance", (int) ceil(s.task.target().distance(Controls.position(mc.player))))
+                    : "";
             if (s.diverting()) {
+                if (INSTANCE.detail == 0) state += "   " + distance + "   T" + f.tick();
                 bar(g, font, state, GOLD);
                 return;
             }
-            state +=
-                    "   烟花 "
-                            + (s.spent + f.requested() - (f.pending() ? 1 : 0))
-                            + (f.pending() ? "+1" : "")
-                            + "/"
-                            + s.rocketLimit(s.spent + s.task.limits().rockets())
-                            + (s.autoLimit ? " 自动" : "");
+            int used = s.spent + f.requested() - (f.pending() ? 1 : 0);
+            String limit = s.rocketLimit(s.spent + s.task.limits().rockets());
+            String rockets = tr("hud.rockets", used + (f.pending() ? "+1" : ""), limit);
+            if (s.autoLimit) rockets += " " + tr("common.auto");
             if (INSTANCE.detail == 0)
-                state +=
-                        "   初估 "
-                                + s.estimateCount
-                                + "   "
-                                + FlightKeys.INTERRUPT.instruction()
-                                + " 接管";
+                state = status(font, g.guiWidth() - 34, state, distance, f.tick(), rockets,
+                        tr("hud.estimate", s.estimateCount),
+                        tr("hud.takeover", FlightKeys.INTERRUPT.instruction()));
+            else state += "   " + rockets;
             bar(g, font, state, s.survey.live && !s.seen ? GOLD : MINT);
         }
     }
@@ -234,6 +246,6 @@ final class FlightHud {
                     g.fill(a, b, a + 1, b + 1, color);
                 }
         } else g.outline(x - 6, y - 6, 13, 13, color);
-        if (unknown) g.centeredText(mc.font, "待复核", x, y + 9, color);
+        if (unknown) g.centeredText(mc.font, tr("hud.unknown"), x, y + 9, color);
     }
 }

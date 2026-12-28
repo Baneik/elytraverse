@@ -2,6 +2,7 @@ package elytraverse.fabric;
 
 import elytraverse.client.Place;
 
+import static elytraverse.fabric.Messages.tr;
 
 import java.util.List;
 
@@ -49,10 +50,10 @@ final class ChoiceWheel {
     }
 
     String row(int offset) {
-        if (index == 0 && number > 0) return offset == 0 ? "#" + number + " 未置顶" : null;
+        if (index == 0 && number > 0) return offset == 0 ? tr("places.missing_pin", number) : null;
         int row = rowIndex(offset);
         if (row < 0) return null;
-        return row == 0 ? "取消" : entries.get(row - 1).title();
+        return row == 0 ? tr("common.cancel") : entries.get(row - 1).title();
     }
 
     int longest(net.minecraft.client.gui.Font font) {

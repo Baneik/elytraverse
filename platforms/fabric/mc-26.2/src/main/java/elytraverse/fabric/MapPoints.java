@@ -2,6 +2,7 @@ package elytraverse.fabric;
 
 import elytraverse.client.Place;
 
+import static elytraverse.fabric.Messages.tr;
 
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -24,7 +25,7 @@ record MapPoints(List<Place> items, String hint) {
                     || effect.is(
                             Identifier.fromNamespaceAndPath(
                                     "xaerominimap", "no_waypoints_harmful")))
-                return new MapPoints(List.of(), "当前禁止使用地图路径点");
+                return new MapPoints(List.of(), tr("map.denied"));
         try {
             var minimap =
                     Class.forName("xaero.hud.minimap.BuiltInHudModules")
@@ -34,7 +35,7 @@ record MapPoints(List<Place> items, String hint) {
             var world =
                     session == null ? null : call(call(session, "getWorldManager"), "getAutoWorld");
             if (world == null || !level.dimension().equals(call(world, "getDimId")))
-                return new MapPoints(List.of(), "Xaero 尚未就绪，请稍后刷新");
+                return new MapPoints(List.of(), tr("map.wait"));
             var groups = new LinkedHashSet<>();
             groups.add(call(world, "getCurrentWaypointSet"));
             for (Object group : (Iterable<?>) call(world, "getIterableWaypointSets"))
@@ -54,7 +55,7 @@ record MapPoints(List<Place> items, String hint) {
                     try {
                         items.add(
                                 new Place(
-                                        name.isBlank() ? "未命名" : name,
+                                        name.isBlank() ? tr("map.unnamed") : name,
                                         (int) call(point, "getX"),
                                         y,
                                         (int) call(point, "getZ"),
@@ -65,9 +66,9 @@ record MapPoints(List<Place> items, String hint) {
                     }
                 }
             }
-            return new MapPoints(List.copyOf(items), "当前维度没有可用的路径点");
+            return new MapPoints(List.copyOf(items), tr("map.empty"));
         } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
-            return new MapPoints(List.of(), "无法读取 Xaero 路径点，请核对版本");
+            return new MapPoints(List.of(), tr("map.error"));
         }
     }
 

@@ -1,5 +1,6 @@
 package elytraverse.fabric;
 
+import static elytraverse.fabric.Messages.tr;
 import static elytraverse.fabric.Settings.INSTANCE;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -15,27 +16,27 @@ final class LayoutScreen extends Screen {
     private boolean movingList;
 
     LayoutScreen(Screen parent) {
-        super(Component.literal("界面布局"));
+        super(Component.literal(tr("layout.title")));
         this.parent = parent;
     }
 
     @Override
     protected void init() {
         add(
-                "重置状态条",
+                tr("layout.reset_bar"),
                 -145,
                 () -> {
                     INSTANCE.barX = 50;
                     INSTANCE.barY = 0;
                 });
         add(
-                "重置快捷选点",
+                tr("layout.reset_wheel"),
                 -47,
                 () -> {
                     INSTANCE.listX = 100;
                     INSTANCE.listY = 50;
                 });
-        add("完成", 51, this::onClose);
+        add(tr("common.done"), 51, this::onClose);
     }
 
     private void add(String text, int x, Runnable action) {
@@ -49,7 +50,7 @@ final class LayoutScreen extends Screen {
     public void extractRenderState(GuiGraphicsExtractor g, int x, int y, float t) {
         super.extractRenderState(g, x, y, t);
         g.centeredText(font, title, width / 2, height - 44, FlightHud.WHITE);
-        bar = FlightHud.bar(g, font, "巡航   378 格   烟花 1/8   初估 2", FlightHud.MINT);
+        bar = FlightHud.bar(g, font, tr("layout.example"), FlightHud.MINT);
         list = FlightHud.wheel(g, font, null);
     }
 

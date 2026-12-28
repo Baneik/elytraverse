@@ -16,6 +16,7 @@ import elytraverse.core.Vec;
 import elytraverse.client.Preflight;
 import elytraverse.client.FlightMonitor;
 
+import static elytraverse.fabric.Messages.tr;
 import static elytraverse.fabric.Controls.*;
 import static elytraverse.fabric.Elytraverse.*;
 import static elytraverse.fabric.Journal.Sample;
@@ -244,39 +245,30 @@ final class Session {
         prepared = probe;
         preview = new FlightPolicy.Path(List.of(), d.preview());
         estimateCount = estimate.rockets();
-        String budget = "烟花预估 " + estimateCount + "/" + rocketLimit(survey.count);
-        if (survey.cycleFloor != null) budget = "长距节省 · " + budget;
+        String budget = tr("chat.estimate", estimateCount, rocketLimit(survey.count));
+        if (survey.cycleFloor != null) budget = tr("chat.endurance") + " · " + budget;
         if (spent == 0 && inventoryCount > survey.count && (supply == null || !supply.reusable))
-            budget += " · 总库存 " + inventoryCount;
+            budget += " · " + tr("chat.stock", inventoryCount);
         if (automatic()) {
+            long distance = round(task.target().distance(task.start().position()));
             notifyPlayer(
                     mc,
-                    point.coords()
-                            + " · "
-                            + round(task.target().distance(task.start().position()))
-                            + " 格"
-                            + (seen ? "" : " · §e落点待复核§r")
-                            + " · "
-                            + budget);
+                    point.coords() + " · " + tr("hud.distance", distance)
+                            + (seen ? "" : " · §e" + tr("chat.pending") + "§r")
+                            + " · " + budget);
             return;
         }
         notifyPlayer(
                 mc,
-                destination()
-                        + (seen ? " · 落点已加载" : " · 目标区块尚未加载")
-                        + " · 仅预览起飞段 · "
-                        + budget
-                        + " · "
-                        + instructions());
+                String.join(" · ", destination(), seen ? tr("chat.loaded") : tr("chat.unloaded"),
+                        tr("chat.departure"), budget, instructions()));
     }
 
     private String instructions() {
+        String cancel = FlightKeys.INTERRUPT.instruction();
         return automatic()
-                ? "预检通过，倒计时结束自动起飞 · " + FlightKeys.INTERRUPT.instruction() + " 取消"
-                : FlightKeys.DESTINATION.instruction()
-                        + " 起飞，"
-                        + FlightKeys.INTERRUPT.instruction()
-                        + " 取消";
+                ? tr("chat.auto", cancel)
+                : tr("chat.launch", FlightKeys.DESTINATION.instruction(), cancel);
     }
 
     Target landing() {
@@ -285,15 +277,10 @@ final class Session {
 
     private String destination() {
         var goal = landing().center();
-        return "目标脚底 ("
-                + (int) floor(goal.x())
-                + ", "
-                + (goal.y() == floor(goal.y()) ? Integer.toString((int) goal.y()) : Double.toString(goal.y()))
-                + ", "
-                + (int) floor(goal.z())
-                + ") · 水平 "
-                + round(task.target().distance(task.start().position()))
-                + " 格";
+        String y = goal.y() == floor(goal.y())
+                ? Integer.toString((int) goal.y()) : Double.toString(goal.y());
+        return tr("chat.destination", (int) floor(goal.x()), y, (int) floor(goal.z()),
+                round(task.target().distance(task.start().position())));
     }
 
     private Control update() {
@@ -468,7 +455,7 @@ final class Session {
         launchTick = player.tickCount;
         cruise = launch();
         seen = true;
-        notifyPlayer(mc, "正在备降 · " + explain("PREFIX_" + reason));
+        notifyPlayer(mc, tr("chat.divert", explain("PREFIX_" + reason)));
         return true;
     }
 
@@ -485,7 +472,7 @@ final class Session {
                         Sample.capture(player));
         lastDirectory = log.directory;
         if (recording) {
-            notifyPlayer(mc, "只记录，不操控。" + FlightKeys.INTERRUPT.instruction() + " 结束记录");
+            notifyPlayer(mc, tr("chat.record", FlightKeys.INTERRUPT.instruction()));
             return;
         }
         autoLimit = n < 0;
@@ -529,7 +516,7 @@ final class Session {
         }
         survey = view(goal, n, airborne, live);
         if (!automatic())
-            notifyPlayer(mc, "正在读取已加载的地形，请保持静止。" + FlightKeys.INTERRUPT.instruction() + " 取消");
+            notifyPlayer(mc, tr("chat.scan", FlightKeys.INTERRUPT.instruction()));
     }
 
     private int durability(boolean live) {
@@ -599,12 +586,12 @@ final class Session {
         if (!canRedirect()) return;
         if (next.target().equals(point.target())) {
             candidate = null;
-            notifyPlayer(mc, "继续飞往 " + point.name());
+            notifyPlayer(mc, tr("chat.continue", point.name()));
             return;
         }
         candidate = next;
         candidateUntil = player.tickCount + 100;
-        if (!coasting()) notifyPlayer(mc, "待推力结束后复核改道至 " + next.name() + "，当前航线继续执行");
+        if (!coasting()) notifyPlayer(mc, tr("chat.reroute_wait", next.name()));
     }
 
     String pendingDestination() {
@@ -629,7 +616,7 @@ final class Session {
     private void switchTarget() {
         if (!canRedirect() || player.tickCount >= candidateUntil) {
             candidate = null;
-            notifyPlayer(mc, "改道已取消，继续原航线");
+            notifyPlayer(mc, tr("chat.reroute_cancel"));
             return;
         }
         // Never transfer an unknown rocket state to the new controller.
@@ -637,21 +624,21 @@ final class Session {
         var next = candidate;
         candidate = null;
         if (durability(true) < 4) {
-            notifyPlayer(mc, "鞘翅耐久不足，继续原航线");
+            notifyPlayer(mc, tr("chat.reroute_wings"));
             return;
         }
         int total = spent + current().requested();
         int remaining = survey.count - current().requested();
         String suffix = supply == null ? "" : supply.levels();
         if (remaining != suffix.length() || remaining > 0 && !supply.matches(player.getInventory())) {
-            notifyPlayer(mc, "烟花已变化，未改道");
+            notifyPlayer(mc, tr("chat.reroute_stock"));
             return;
         }
         Survey proposal;
         try {
             proposal = redirectView(next);
         } catch (IllegalArgumentException ex) {
-            notifyPlayer(mc, "目标坐标不可用，继续原航线");
+            notifyPlayer(mc, tr("chat.reroute_target"));
             return;
         }
         var probe = probe(proposal, task.limits().ticks() - current().tick(), suffix);
@@ -668,7 +655,7 @@ final class Session {
                 "evidence",
                 probe.decision().evidence());
         if (!probe.status().equals("PREFIX")) {
-            notifyPlayer(mc, "未改道，继续原航线。" + explain("PLAN_" + probe.status()));
+            notifyPlayer(mc, tr("chat.reroute_failed", explain("PLAN_" + probe.status())));
             return;
         }
         // Redirects share the authorization and the last automatic selection.
@@ -693,7 +680,7 @@ final class Session {
         cruise = launch();
         launchTick = player.tickCount;
         log.event("start", "actual", before, "allowDiversion", true);
-        notifyPlayer(mc, "已改道至 " + point.name());
+        notifyPlayer(mc, tr("chat.rerouted", point.name()));
     }
 
     private boolean stationary() {
@@ -787,7 +774,7 @@ final class Session {
         preview = answer.preview;
         log.preview(task, preview);
         estimateCount = survey.count;
-        notifyPlayer(mc, destination() + " · 预览已就绪。" + instructions());
+        notifyPlayer(mc, String.join(" · ", destination(), tr("chat.ready"), instructions()));
     }
 
     void before() {
@@ -1059,17 +1046,17 @@ final class Session {
     }
 
     String stage() {
-        if (diversion != null) return "备降";
+        if (diversion != null) return tr("stage.divert");
         if (cruise != null && current().mode() == Mode.GLIDE && cruise.phase() != null)
             return switch (cruise.phase()) {
-                case CLIMB -> "爬升";
-                case CYCLE -> "滑翔";
-                case APPROACH -> "进近";
+                case CLIMB -> tr("stage.climb");
+                case CYCLE -> tr("stage.glide");
+                case APPROACH -> tr("stage.approach");
             };
         return switch (current().mode()) {
-            case GROUND, AIR -> "起飞";
-            case LANDING -> "站稳 " + stable + "/20";
-            case GLIDE -> task.target().distance(position(player)) < 20 ? "接近" : "巡航";
+            case GROUND, AIR -> tr("stage.takeoff");
+            case LANDING -> tr("stage.landing", stable);
+            case GLIDE -> task.target().distance(position(player)) < 20 ? tr("stage.near") : tr("stage.cruise");
         };
     }
 
@@ -1083,68 +1070,73 @@ final class Session {
     private static String explain(String reason) {
         if (reason.startsWith("PLAN_") || reason.startsWith("PREFIX_")) {
             String code = reason.substring(reason.indexOf('_') + 1);
-            if (code.startsWith("APPROACH_") || code.equals("SLIDE")) return "已规划的降落段未通过复核";
+            if (code.startsWith("APPROACH_") || code.equals("SLIDE")) return tr("reason.approach");
             return switch (code) {
-                case "START_NO_SUPPORT" -> "起点缺少可用支撑，请移到平整地面再试";
-                case "START_BLOCKED", "START_DANGER", "START" -> "起点站立空间或地面不符合要求，请换位置再试";
-                case "JUMP_BLOCKED" -> "原地起跳会碰顶，请移到上方开阔处再试";
-                case "JUMP_DANGER" -> "起跳空间含危险或未建模的方块，请换位置再试";
-                case "START_UNKNOWN", "JUMP_UNKNOWN" -> "起点附近地形未知，暂时不能确认起跳";
-                case "DEPARTURE_SEARCH" -> "起跳可行，已试方向均未通过离场检查，可换位置再试";
-                case "DEPARTURE_BUDGET" -> "起跳可行，搜索预算内未找到安全离场方向";
-                case "CORRIDOR_SEARCH" -> "未找到能穿过通道并在目标站稳的航线";
-                case "CORRIDOR_BUDGET" -> "预算内未能验证通道航线";
-                case "CORRIDOR_PREFIX" -> "已加载范围内未找到可接续的通道";
-                case "ESTIMATE_SPENT" -> "空旷估算已用完授权烟花，仍未完成接近。可提高上限或缩短距离";
-                case "ESTIMATE_TIME" -> "估计飞行时间超限，请检查鞘翅耐久或缩短距离";
-                case "WING_RESERVE" -> "剩余耐久或时间不足以确认到达";
-                case "ROCKET_RESERVE" -> "预计点火后仍受阻，已保留最后一枚烟花";
-                case "ROUTE_RESERVE" -> "预计前方航段受阻";
-                case "ESTIMATE_ROUTE" -> "空旷估算未能接近目标，请检查距离与高度";
-                case "ENDURANCE_HEIGHT" -> "当前速度和高度无法满足俯冲净空";
-                case "ENDURANCE_CLIMB" -> "长距爬升路径受阻，请换开阔位置或使用普通模式";
-                case "ENDURANCE_CYCLE" -> "俯冲或拉升路径受阻";
-                case "UNKNOWN" -> "近期航段涉及未知空间，无法确认净空";
-                case "ROUTE_SEARCH" -> "已试方向均未找到安全的后续航段";
-                case "THRUST_TIMEOUT" -> "点火后持续未观测到烟花推力";
-                case "ROUTE_BUDGET", "STEP_LIMIT", "TIMEOUT" -> "搜索预算内未找到通过验证的航线";
-                case "TARGET_SUPPORT" -> "指定脚底下方缺少可用支撑，请检查落点高度和方块";
-                case "TARGET_CLEARANCE" -> "目标站立空间受阻或含风险方块，请检查落点上方";
-                case "TARGET_UNKNOWN" -> "无法读取目标附近地形，尚不能判断落点";
-                default -> "未找到通过验证的航线";
+                case "START_NO_SUPPORT" -> tr("reason.start_no_support");
+                case "START_BLOCKED", "START_DANGER", "START" -> tr("reason.start_blocked");
+                case "JUMP_BLOCKED" -> tr("reason.jump_blocked");
+                case "JUMP_DANGER" -> tr("reason.jump_danger");
+                case "START_UNKNOWN", "JUMP_UNKNOWN" -> tr("reason.start_unknown");
+                case "DEPARTURE_SEARCH" -> tr("reason.departure_search");
+                case "DEPARTURE_BUDGET" -> tr("reason.departure_budget");
+                case "CORRIDOR_SEARCH" -> tr("reason.corridor_search");
+                case "CORRIDOR_BUDGET" -> tr("reason.corridor_budget");
+                case "CORRIDOR_PREFIX" -> tr("reason.corridor_prefix");
+                case "ESTIMATE_SPENT" -> tr("reason.estimate_spent");
+                case "ESTIMATE_TIME" -> tr("reason.estimate_time");
+                case "WING_RESERVE" -> tr("reason.wing_reserve");
+                case "ROCKET_RESERVE" -> tr("reason.rocket_reserve");
+                case "ROUTE_RESERVE" -> tr("reason.route_reserve");
+                case "ESTIMATE_ROUTE" -> tr("reason.estimate_route");
+                case "ENDURANCE_HEIGHT" -> tr("reason.endurance_height");
+                case "ENDURANCE_CLIMB" -> tr("reason.endurance_climb");
+                case "ENDURANCE_CYCLE" -> tr("reason.endurance_cycle");
+                case "UNKNOWN" -> tr("reason.unknown");
+                case "ROUTE_SEARCH" -> tr("reason.route_search");
+                case "THRUST_TIMEOUT" -> tr("reason.thrust_timeout");
+                case "ROUTE_BUDGET", "STEP_LIMIT", "TIMEOUT" -> tr("reason.route_budget");
+                case "TARGET_SUPPORT" -> tr("reason.target_support");
+                case "TARGET_CLEARANCE" -> tr("reason.target_clearance");
+                case "TARGET_UNKNOWN" -> tr("reason.target_unknown");
+                default -> tr("reason.no_route");
             };
         }
-        if (reason.startsWith("INVALID UNLOADED_CHUNK")) return "所需区块未加载，请缩短距离或增加视距";
+        if (reason.startsWith("INVALID UNLOADED_CHUNK")) return tr("reason.unloaded_chunk");
         return switch (reason) {
-            case "SUCCESS" -> "已在目标站稳";
-            case "ARRIVED" -> "已抵达目标，已恢复移动";
-            case "DIVERTED" -> "已在备降点站稳，未到达原目标";
-            case "DIVERSION_CHANGED" -> "当前操纵与已验证的备降航线不符";
-            case "CANCELLED" -> "已取消";
-            case "ALREADY_HERE" -> "已在目标范围内，无需起飞";
-            case "CHECK_ELYTRA" -> "请穿好可滑翔的鞘翅，确保可用耐久至少 32 点";
-            case "WING_SWAP_FAILED" -> "无法确认鞘翅更换结果";
-            case "INSUFFICIENT_ROCKETS" -> "同级普通烟花不足（1 至 3 级，无爆炸效果）";
-            case "INVENTORY_BUSY" -> "背包正在操作或无法安全换槽，未能完成烟花补给";
-            case "STAND_STILL", "START_CHANGED" -> "请在地面静止后重新选点";
-            case "CLIENT_BUSY" -> "客户端持续卡顿，已取消起飞";
-            case "AIR_UNCONFIRMED" -> "未确认无动力滑翔，请保持手动飞行，待烟花燃尽后再选点";
-            case "TARGET_HEIGHT" -> "指定脚底高度超出可站立范围";
-            case "INVALID WORLD_BORDER" -> "目标或快照范围超出世界边界";
-            case "INVALID AREA_LIMIT", "INVALID OCCUPANCY_LIMIT" -> "超过静态快照范围，请缩短距离";
-            case "GEAR_CHANGED", "ROCKET_CHANGED" -> "装备或授权烟花已变化";
-            case "PLAYER_CHANGED" -> "角色状态或鞘翅耐久不满足试飞条件";
-            case "DEPLOY_REJECTED" -> "未能展开鞘翅";
-            case "USE_REJECTED" -> "未能使用烟花";
+            case "SUCCESS" -> tr("reason.success");
+            case "ARRIVED" -> tr("reason.arrived");
+            case "DIVERTED" -> tr("reason.diverted");
+            case "DIVERSION_CHANGED" -> tr("reason.diversion_changed");
+            case "CANCELLED" -> tr("reason.cancelled");
+            case "ALREADY_HERE" -> tr("reason.already_here");
+            case "CHECK_ELYTRA" -> tr("reason.check_elytra");
+            case "WING_SWAP_FAILED" -> tr("reason.wing_swap_failed");
+            case "INSUFFICIENT_ROCKETS" -> tr("reason.insufficient_rockets");
+            case "INVENTORY_BUSY" -> tr("reason.inventory_busy");
+            case "STAND_STILL", "START_CHANGED" -> tr("reason.stand_still");
+            case "CLIENT_BUSY" -> tr("reason.client_busy");
+            case "AIR_UNCONFIRMED" -> tr("reason.air_unconfirmed");
+            case "TARGET_HEIGHT" -> tr("reason.target_height");
+            case "INVALID WORLD_BORDER" -> tr("reason.world_border");
+            case "INVALID AREA_LIMIT", "INVALID OCCUPANCY_LIMIT" -> tr("reason.area_limit");
+            case "GEAR_CHANGED", "ROCKET_CHANGED" -> tr("reason.gear_changed");
+            case "PLAYER_CHANGED" -> tr("reason.player_changed");
+            case "DEPLOY_REJECTED" -> tr("reason.deploy_rejected");
+            case "USE_REJECTED" -> tr("reason.use_rejected");
             case "POSITION_DRIFT", "VELOCITY_DRIFT", "MODE_DRIFT", "STATE_CHANGED", "TICK_GAP" ->
-                    "实测飞行状态偏离预测，后续操纵已作废";
-            case "HORIZONTAL_COLLISION", "VERTICAL_COLLISION" -> "飞行中发生意外碰撞";
-            case "DAMAGE" -> "角色受伤，自动操纵已停止";
-            case "CHUNK_CHANGED", "BLOCK_CHANGED" -> "地形已变化，原航线已作废";
-            case "PREVIEW_EXPIRED" -> "预览已过期，请重新选点";
-            case "ROTATION_CHANGED" -> "角色朝向被外部修改，已交还控制";
-            case "LOG_ERROR" -> "日志写入失败，请检查可用空间和目录权限";
-            default -> "已停止";
+                    tr("reason.drift");
+            case "HORIZONTAL_COLLISION", "VERTICAL_COLLISION" -> tr("reason.collision");
+            case "DAMAGE" -> tr("reason.damage");
+            case "CHUNK_CHANGED", "BLOCK_CHANGED" -> tr("reason.terrain_changed");
+            case "PREVIEW_EXPIRED" -> tr("reason.preview_expired");
+            case "ROTATION_CHANGED" -> tr("reason.rotation_changed");
+            case "LOG_ERROR" -> tr("reason.log_error");
+            case "LOST_GROUND" -> tr("reason.lost_ground");
+            case "MISSED_TARGET" -> tr("reason.missed_target");
+            case "NO_CONTACT" -> tr("reason.no_contact");
+            case "HARD_LANDING" -> tr("reason.hard_landing");
+            case "SETTLE_TIMEOUT" -> tr("reason.settle_timeout");
+            default -> tr("reason.stopped");
         };
     }
 
@@ -1195,14 +1187,14 @@ final class Session {
         }
         if (!valid()) return;
         if (flying() && reason.equals("CANCELLED")) {
-            notifyPlayer(mc, "已退出自动飞行，操控已交还", log.name);
+            notifyPlayer(mc, tr("chat.manual"), log.name);
             return;
         }
         String warning = "";
         if (reason.equals("DIVERTED")) {
-            if (pause) warning = "§e已请求暂停。§r ";
-        } else if (pause) warning = "§c已请求暂停，恢复游戏后请手动接管！§r ";
-        else if (flying() && !arrived) warning = "§c请立即接管！§r ";
+            if (pause) warning = "§e" + tr("chat.paused") + "§r ";
+        } else if (pause) warning = "§c" + tr("chat.handover") + "§r ";
+        else if (flying() && !arrived) warning = "§c" + tr("chat.urgent") + "§r ";
         boolean routine = reason.equals("CANCELLED") || arrived;
         notifyPlayer(
                 mc,

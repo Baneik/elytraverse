@@ -1,5 +1,6 @@
 package elytraverse.fabric;
 
+import static elytraverse.fabric.Messages.tr;
 import static elytraverse.fabric.Elytraverse.*;
 
 import static org.lwjgl.glfw.GLFW.*;
@@ -17,17 +18,17 @@ import java.util.stream.Collectors;
 
 /** Resolve key edges before the hotbar. Only the tick callback may start or stop a flight. */
 public enum FlightKeys {
-    DESTINATION("选择目标 / 改道", GLFW_KEY_GRAVE_ACCENT),
-    SETTINGS("打开设置", GLFW_KEY_G),
-    INTERRUPT("取消 / 接管（双击）", GLFW_KEY_LEFT_CONTROL);
+    DESTINATION("keys.destination", GLFW_KEY_GRAVE_ACCENT),
+    SETTINGS("keys.settings", GLFW_KEY_G),
+    INTERRUPT("keys.interrupt", GLFW_KEY_LEFT_CONTROL);
 
     private static final long DOUBLE_PRESS_NS = 400_000_000L;
-    final String title;
+    final String titleKey;
     final int code;
     private KeyMapping mapping;
 
     FlightKeys(String title, int code) {
-        this.title = title;
+        this.titleKey = title;
         this.code = code;
     }
 
@@ -72,13 +73,13 @@ public enum FlightKeys {
     }
 
     String label() {
-        if (unbound()) return "未绑定";
+        if (unbound()) return tr("keys.unbound");
         String prefix = describe(modifiers());
         return (prefix.isEmpty() ? "" : prefix + " + ") + primary().getDisplayName().getString();
     }
 
     String instruction() {
-        if (this == INTERRUPT) return unbound() ? "/et stop" : "双击 " + label();
+        if (this == INTERRUPT) return unbound() ? "/et stop" : tr("keys.double", label());
         return this == DESTINATION && unbound() ? "/et start" : label();
     }
 
@@ -88,7 +89,7 @@ public enum FlightKeys {
 
     String bind(List<Integer> keys) {
         var config = Settings.INSTANCE;
-        if (config.readOnly) return "设置文件读取失败，已保护原文件";
+        if (config.readOnly) return tr("keys.read_only");
         var main =
                 keys.isEmpty()
                         ? InputConstants.UNKNOWN
@@ -100,7 +101,8 @@ public enum FlightKeys {
                     && other != this
                     && other.primary().equals(main)
                     && mods.size() == other.modifiers().size()
-                    && mods.containsAll(other.modifiers())) return "与「" + other.title + "」重复";
+                    && mods.containsAll(other.modifiers()))
+                return tr("keys.conflict", tr(other.titleKey));
         }
         reset();
         if (this == INTERRUPT)
@@ -112,13 +114,13 @@ public enum FlightKeys {
         }
         if (mods.isEmpty()) config.modifiers.remove(name());
         else config.modifiers.put(name(), mods);
-        if (!config.save()) return "无法保存设置";
+        if (!config.save()) return tr("keys.failed");
         if (keys.isEmpty()) return "";
-        if (this == INTERRUPT && main.getValue() == code) return "已绑定 " + instruction();
+        if (this == INTERRUPT && main.getValue() == code) return tr("keys.bound", instruction());
         for (var other : Minecraft.getInstance().options.keyMappings)
             if (!other.getName().startsWith("key.elytraverse.") && other.matches(main))
-                return "已绑定，与游戏按键重叠";
-        return "已绑定 " + label();
+                return tr("keys.overlap");
+        return tr("keys.bound", label());
     }
 
     private static final Set<Integer> held = new HashSet<>();
@@ -312,7 +314,7 @@ public enum FlightKeys {
             var selection = wheel;
             clearSelection();
             if (active != null && !active.canRedirect()) return;
-            if (book == null) notifyPlayer(mc, "仅支持未对局域网开放的单人世界");
+            if (book == null) notifyPlayer(mc, tr("chat.local"));
             else if (selection == null)
                 mc.gui.setScreen(new NavigationScreen(null, NavigationScreen.Page.SELECT));
             else if (selection.chosen() != null) choose(mc, selection.chosen(), active);

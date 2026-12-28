@@ -10,6 +10,7 @@ import elytraverse.core.Physics;
 import elytraverse.core.Replay;
 import elytraverse.core.Scenario;
 
+import static elytraverse.fabric.Messages.tr;
 import static elytraverse.fabric.Elytraverse.*;
 
 import static org.lwjgl.glfw.GLFW.*;
@@ -34,14 +35,14 @@ final class NavigationChecks {
         String label = goal.getX() + " / " + goal.getY() + " / " + goal.getZ();
         ctx.getInput().pressKey(GLFW_KEY_GRAVE_ACCENT);
         ctx.waitForScreen(NavigationScreen.class);
-        ctx.clickScreenButton("管理地点");
-        ctx.clickScreenButton("策略");
+        ctx.clickScreenButton(tr("menu.manage"));
+        ctx.clickScreenButton(tr("menu.strategy"));
         fields(ctx, "2", "16");
-        ctx.clickScreenButton("地点");
-        ctx.clickScreenButton("新增");
+        ctx.clickScreenButton(tr("menu.places"));
+        ctx.clickScreenButton(tr("places.add"));
         fields(ctx, label, "" + goal.getX(), "" + goal.getY(), "" + goal.getZ());
-        ctx.clickScreenButton("保存地点");
-        ctx.clickScreenButton("完成");
+        ctx.clickScreenButton(tr("places.save"));
+        ctx.clickScreenButton(tr("common.done"));
         ctx.clickScreenButton(label);
         ctx.waitTicks(3);
         ctx.takeScreenshot("lab-natural");
@@ -72,8 +73,8 @@ final class NavigationChecks {
                     }
                 });
         ctx.waitForScreen(NavigationScreen.class);
-        ctx.clickScreenButton("地点");
-        ctx.clickScreenButton("完成");
+        ctx.clickScreenButton(tr("menu.places"));
+        ctx.clickScreenButton(tr("common.done"));
         ctx.waitForScreen(TitleScreen.class);
         System.out.println("MOD MENU verified");
     }
@@ -158,7 +159,7 @@ final class NavigationChecks {
                     });
         }
         ctx.takeScreenshot("lab-unbound");
-        ctx.clickScreenButton("完成");
+        ctx.clickScreenButton(tr("common.done"));
         ctx.runOnClient(
                 mc -> {
                     for (var key : mc.options.keyMappings)
@@ -196,7 +197,7 @@ final class NavigationChecks {
                 });
         keys.pressKey(GLFW_KEY_G);
         ctx.waitForScreen(NavigationScreen.class);
-        ctx.clickScreenButton("快捷键");
+        ctx.clickScreenButton(tr("menu.keys"));
     }
 
     static void interrupt(ClientGameTestContext ctx) {
@@ -224,7 +225,7 @@ final class NavigationChecks {
         ctx.waitTicks(6);
         ctx.runOnClient(mc -> {
             var wheel = FlightKeys.wheel;
-            if (wheel == null || !wheel.cancelRow(0) || !"取消".equals(wheel.row(0)))
+            if (wheel == null || !wheel.cancelRow(0) || !tr("common.cancel").equals(wheel.row(0)))
                 throw new AssertionError("expected cancel as the initial choice");
         });
         keys.scroll(-1);
@@ -283,30 +284,44 @@ final class NavigationChecks {
         if (MapPoints.installed() && Boolean.getBoolean("elytraverse.ui")) map(ctx);
         keys.pressKey(GLFW_KEY_G);
         ctx.waitForScreen(NavigationScreen.class);
-        ctx.clickScreenButton("自动第三人称   关");
+        ctx.clickScreenButton(tr("strategy.camera", tr("common.off")));
         ctx.runOnClient(
                 mc -> {
-                    for (var child : mc.gui.screen().children())
-                        if (child instanceof Button b && (b.getMessage().getString().contains("烟花来源")
-                                || b.getMessage().getString().contains("鼠标")))
-                            throw new AssertionError("obsolete strategy toggle");
+                    var screen = mc.gui.screen();
+                    String language = System.getProperty("elytraverse.language");
+                    if (language != null) {
+                        String expected = language.equals("zh_cn") ? "鞘翅导航设置" : "Elytraverse Settings";
+                        if (!screen.getTitle().getString().equals(expected))
+                            throw new AssertionError("Wrong language for " + language);
+                    }
+                    long buttons = screen.children().stream().filter(Button.class::isInstance).count();
+                    if (buttons != 10) throw new AssertionError("unexpected strategy controls " + buttons);
+                    if (!tr("display.opacity", 75).endsWith("75%")
+                            || !tr("chat.rerouted", "100% 云").contains("100% 云"))
+                        throw new AssertionError("invalid translation formatting");
+                    String takeover = tr("hud.takeover", FlightKeys.INTERRUPT.instruction());
+                    String rockets = tr("hud.rockets", 1, 3);
+                    String bar = FlightHud.status(mc.font, 286, tr("hud.pending", "Camp".repeat(24)),
+                            tr("hud.distance", 300), 42, rockets, tr("hud.estimate", 1), takeover);
+                    if (mc.font.width(bar) > 286 || !bar.endsWith(takeover) || !bar.contains(rockets))
+                        throw new AssertionError("clipped flight controls " + bar);
                 });
         ctx.takeScreenshot("lab-settings");
         fields(ctx, "2", Integer.toString(RocketSupply.MAX + 1));
-        ctx.clickScreenButton("地点");
-        ctx.clickScreenButton("长距节省   关");
+        ctx.clickScreenButton(tr("menu.places"));
+        ctx.clickScreenButton(tr("strategy.endurance", tr("common.off")));
         fields(ctx, "2", "3", Integer.toString(Settings.MAX_FLOOR + 1));
-        ctx.clickScreenButton("地点");
+        ctx.clickScreenButton(tr("menu.places"));
         fields(ctx, "2", "3", "256");
         ctx.takeScreenshot("lab-endurance");
-        ctx.clickScreenButton("地点");
+        ctx.clickScreenButton(tr("menu.places"));
         ctx.runOnClient(mc -> {
             var saved = Settings.load();
             if (!saved.endurance || saved.cycleFloor != 256)
                 throw new AssertionError("lost glide settings");
         });
-        ctx.clickScreenButton("新增");
-        ctx.clickScreenButton("填入当前位置");
+        ctx.clickScreenButton(tr("places.add"));
+        ctx.clickScreenButton(tr("places.current"));
         fields(ctx, "　");
         ctx.runOnClient(
                 mc -> {
@@ -314,37 +329,37 @@ final class NavigationChecks {
                             mc.gui.screen().children().stream()
                                     .filter(Button.class::isInstance)
                                     .map(Button.class::cast)
-                                    .filter(b -> b.getMessage().getString().equals("保存地点"))
+                                    .filter(b -> b.getMessage().getString().equals(tr("places.save")))
                                     .findFirst()
                                     .orElseThrow();
                     if (save.active) throw new AssertionError("blank name");
                 });
         fields(ctx, "起点");
-        ctx.clickScreenButton("保存地点");
-        ctx.clickScreenButton("新增");
+        ctx.clickScreenButton(tr("places.save"));
+        ctx.clickScreenButton(tr("places.add"));
         fields(ctx, "旧名", "0", "220", "55");
         ctx.takeScreenshot("lab-editor");
-        ctx.clickScreenButton("保存地点");
+        ctx.clickScreenButton(tr("places.save"));
         fields(ctx, "旧名");
-        ctx.clickScreenButton("置顶");
-        ctx.clickScreenButton("编辑");
+        ctx.clickScreenButton(tr("places.pin"));
+        ctx.clickScreenButton(tr("places.edit"));
         fields(ctx, "营地");
-        ctx.clickScreenButton("保存地点");
-        ctx.clickScreenButton("新增");
+        ctx.clickScreenButton(tr("places.save"));
+        ctx.clickScreenButton(tr("places.add"));
         fields(ctx, "远端", "-200", "110", "3200");
-        ctx.clickScreenButton("保存地点");
-        ctx.clickScreenButton("刷新");
+        ctx.clickScreenButton(tr("places.save"));
+        ctx.clickScreenButton(tr("places.refresh"));
         ctx.takeScreenshot("lab-places");
         fields(ctx, "远端");
-        ctx.clickScreenButton("删除");
-        ctx.clickScreenButton("确认删除");
-        ctx.clickScreenButton("显示");
+        ctx.clickScreenButton(tr("places.delete"));
+        ctx.clickScreenButton(tr("places.confirm"));
+        ctx.clickScreenButton(tr("menu.display"));
         ctx.takeScreenshot("lab-display");
-        ctx.clickScreenButton("调整界面位置…");
+        ctx.clickScreenButton(tr("display.layout"));
         ctx.waitForScreen(LayoutScreen.class);
         ctx.takeScreenshot("lab-layout");
-        ctx.clickScreenButton("完成");
-        ctx.clickScreenButton("快捷键");
+        ctx.clickScreenButton(tr("common.done"));
+        ctx.clickScreenButton(tr("menu.keys"));
         ctx.takeScreenshot("lab-bindings");
         clearBindings(ctx);
         ctx.clickScreenButton("G");
@@ -352,7 +367,7 @@ final class NavigationChecks {
         keys.pressKey(GLFW_KEY_G);
         keys.releaseKey(GLFW_KEY_X);
         ctx.waitTicks(2);
-        ctx.clickScreenButton("完成");
+        ctx.clickScreenButton(tr("common.done"));
         keys.pressKey(GLFW_KEY_G);
         ctx.waitTicks(2);
         safe(ctx);
@@ -360,7 +375,7 @@ final class NavigationChecks {
         keys.pressKey(GLFW_KEY_G);
         keys.releaseKey(GLFW_KEY_X);
         ctx.waitForScreen(NavigationScreen.class);
-        ctx.clickScreenButton("完成");
+        ctx.clickScreenButton(tr("common.done"));
         ctx.runOnClient(mc -> FlightKeys.SETTINGS.restore());
         ctx.runOnClient(
                 mc -> {

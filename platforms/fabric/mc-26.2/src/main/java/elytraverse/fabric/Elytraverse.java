@@ -5,6 +5,7 @@ import elytraverse.core.Scenario;
 import elytraverse.core.Terrain;
 import elytraverse.core.Vec;
 
+import static elytraverse.fabric.Messages.tr;
 import static com.mojang.brigadier.arguments.DoubleArgumentType.*;
 import static com.mojang.brigadier.arguments.IntegerArgumentType.*;
 
@@ -49,13 +50,13 @@ public final class Elytraverse implements ClientModInitializer {
         if (log != null) {
             var path = "logs/elytraverse/" + log;
             message.append(
-                    Component.literal(" §7[日志]")
+                    Component.literal(" §7[" + tr("chat.log") + "]")
                             .withStyle(
                                     style ->
                                             style.withHoverEvent(
                                                             new HoverEvent.ShowText(
                                                                     Component.literal(
-                                                                            path + "\n点击复制相对路径")))
+                                                                            path + "\n" + tr("chat.copy"))))
                                                     .withClickEvent(
                                                             new ClickEvent.CopyToClipboard(path))));
         }
@@ -98,13 +99,13 @@ public final class Elytraverse implements ClientModInitializer {
     private static void begin(
             Minecraft mc, Scenario.Target target, int rockets, boolean exact, Place point) {
         if (active != null && (active.flying() || active.automatic())) {
-            notifyPlayer(mc, "请先取消当前任务，再选择新目标");
+            notifyPlayer(mc, tr("chat.busy"));
             return;
         }
         FlightKeys.reset();
         stop("REPLACED");
         if (!local(mc)) {
-            notifyPlayer(mc, "仅支持未对局域网开放的单人世界");
+            notifyPlayer(mc, tr("chat.local"));
             return;
         }
         active = new Session(mc, point);
@@ -122,15 +123,15 @@ public final class Elytraverse implements ClientModInitializer {
 
     static void start(Minecraft mc, boolean divert) {
         if (active != null && active.automatic()) {
-            notifyPlayer(mc, "已确认目的地，正在等待起飞");
+            notifyPlayer(mc, tr("chat.wait"));
             return;
         }
         if (active == null || active.preview == null || active.flying()) {
-            notifyPlayer(mc, "先用 /et plan 或 /et aim 预览航线");
+            notifyPlayer(mc, tr("chat.preview"));
             return;
         }
         if (divert && !active.survey.live) {
-            notifyPlayer(mc, "只有滚动任务支持备降");
+            notifyPlayer(mc, tr("chat.live_only"));
             return;
         }
         active.requested = true;
@@ -172,7 +173,7 @@ public final class Elytraverse implements ClientModInitializer {
 
     static int aim(Minecraft mc, int n) {
         if (!local(mc)) {
-            notifyPlayer(mc, "仅可在单人世界使用");
+            notifyPlayer(mc, tr("chat.local"));
             return 0;
         }
         var p = mc.player;
@@ -189,7 +190,7 @@ public final class Elytraverse implements ClientModInitializer {
             // Never leave the previous destination armed after a missed ray.
             if (active != null && !active.flying() && !active.automatic() && !active.recording)
                 stop("REPLACED");
-            notifyPlayer(mc, "未选中方块");
+            notifyPlayer(mc, tr("chat.miss"));
             return 0;
         }
         var b = hit.getBlockPos();
@@ -216,10 +217,7 @@ public final class Elytraverse implements ClientModInitializer {
                                             c -> {
                                                 notifyPlayer(
                                                         c.getSource().getClient(),
-                                                        "/et plan <x> <脚底Y> <z> [烟花上限] [半径] • /et"
-                                                            + " aim [上限] • /et exact <x> <y> <z>"
-                                                            + " [枚数] [半径] • /et record • /et start"
-                                                            + " [divert] • /et stop");
+                                                        tr("chat.commands"));
                                                 return 1;
                                             });
                     for (boolean exact : new boolean[] {false, true}) {

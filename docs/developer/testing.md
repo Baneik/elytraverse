@@ -27,4 +27,6 @@
 
 默认回归还覆盖设置、地点管理、组合键、Esc 清空与重置、滚轮与编号选点、取消倒计时、自动切槽与恢复、起跳和落地视角、自动第三人称切换与恢复、自由观察、零延迟选点取消、创造模式重复点火、背包及暂停续飞。使用 `-PflightTest -PflightUi` 在 `platforms/fabric/mc-26.2/build/navigation/` 单独验证交互和四个方向的落地步行。若该测试目录加载了 Mod Menu 或 Xaero’s Minimap，还会验证可选入口。配合 `-PflightSeed` 时改为通过反引号键列表新增并点击自然地形目标。
 
+在 `-PflightTest -PflightUi` 后加 `-PflightLanguage=en_us` 或 `-PflightLanguage=zh_cn`，分别在 `build/navigation-en_us/`、`build/navigation-zh_cn/` 验证两种语言。测试会重写对应测试目录内的 `options.txt`。除常规交互外，还检查本地化标题、含百分号和中文的地点名、窄屏接管提示。普通 `build` 检查发布包中两份语言文件的键和占位符是否一致。
+
 用 `-PflightTest -PflightAir` 验证推进中选点延后改道、撤回改道、无支撑时保留原航线、改道后的剩余额度与切槽恢复、主动接管后重新选点和零烟花续飞。用 `-PflightTest -PflightBatch=32101 -PflightCount=18` 单独运行自然地形随机批次，详见[评测方法](../../research/notes/evaluation.md)。

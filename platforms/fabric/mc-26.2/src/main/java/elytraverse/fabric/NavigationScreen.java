@@ -5,9 +5,9 @@ import elytraverse.core.Scenario;
 import elytraverse.core.Terrain;
 import elytraverse.core.Vec;
 
+import static elytraverse.fabric.Messages.tr;
 import static elytraverse.fabric.FlightHud.*;
 import static elytraverse.fabric.Settings.INSTANCE;
-
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.*;
@@ -22,15 +22,15 @@ import java.util.function.Consumer;
 
 final class NavigationScreen extends Screen {
     enum Page {
-        SELECT("选择目的地"),
-        STRATEGY("策略"),
-        PLACES("地点"),
-        KEYS("快捷键"),
-        DISPLAY("显示");
-        final String label;
+        SELECT("menu.select"),
+        STRATEGY("menu.strategy"),
+        PLACES("menu.places"),
+        KEYS("menu.keys"),
+        DISPLAY("menu.display");
+        final String labelKey;
 
-        Page(String label) {
-            this.label = label;
+        Page(String labelKey) {
+            this.labelKey = labelKey;
         }
     }
 
@@ -56,7 +56,7 @@ final class NavigationScreen extends Screen {
     private Button save;
 
     NavigationScreen(Screen parent, Page page) {
-        super(Component.literal(page == Page.SELECT ? "选择目的地" : "鞘翅导航设置"));
+        super(Component.literal(page == Page.SELECT ? tr("menu.select") : tr("menu.title")));
         this.parent = parent;
         owner = page == Page.SELECT ? Elytraverse.active : null;
         this.page = page;
@@ -110,7 +110,7 @@ final class NavigationScreen extends Screen {
         if (!choosing())
             for (Page tab : Page.values())
                 if (tab != Page.SELECT) {
-                    button(tab.label, (tab.ordinal() - 1) * 76, 20, 72, () -> change(tab)).active =
+                    button(tr(tab.labelKey), (tab.ordinal() - 1) * 76, 20, 72, () -> change(tab)).active =
                             page != tab && !editing() && binding == null;
                 }
         switch (page) {
@@ -126,13 +126,16 @@ final class NavigationScreen extends Screen {
         }
         if (choosing()) {
             button(
-                    "管理地点",
+                    tr("menu.manage"),
                     30,
                     208,
                     116,
                     () -> minecraft.gui.setScreen(new NavigationScreen(this, Page.PLACES)));
-            button("取消", 154, 208, 116, this::onClose);
-        } else button(editing() || binding != null ? "取消" : "完成", 200, 208, 100, this::onClose);
+            button(tr("common.cancel"), 154, 208, 116, this::onClose);
+        } else {
+            String action = editing() || binding != null ? tr("common.cancel") : tr("common.done");
+            button(action, 200, 208, 100, this::onClose);
+        }
     }
 
     private void change(Page tab) {
@@ -152,7 +155,7 @@ final class NavigationScreen extends Screen {
                 int n = cap.isBlank() ? -1 : Integer.parseInt(cap.strip());
                 int y = endurance ? Integer.parseInt(floor.strip()) : INSTANCE.cycleFloor;
                 if (y < Settings.MIN_FLOOR || y > Settings.MAX_FLOOR) {
-                    notice = "俯冲最低 Y 需在 " + Settings.MIN_FLOOR + " 至 " + Settings.MAX_FLOOR + " 之间";
+                    notice = tr("strategy.floor_range", Settings.MIN_FLOOR, Settings.MAX_FLOOR);
                     return false;
                 }
                 if (!Double.isFinite(seconds)
@@ -165,21 +168,25 @@ final class NavigationScreen extends Screen {
                 INSTANCE.endurance = endurance;
                 INSTANCE.cycleFloor = y;
             } catch (NumberFormatException ex) {
-                notice = "请检查等待秒数、烟花上限和高度数值";
+                notice = tr("strategy.invalid");
                 return false;
             }
         }
         if (!INSTANCE.save()) {
-            notice = "设置未保存，请检查配置文件";
+            notice = tr("menu.save_failed");
             Elytraverse.notifyPlayer(minecraft, notice);
         }
         return true;
     }
 
+    private static String toggle(boolean enabled) {
+        return enabled ? tr("common.on") : tr("common.off");
+    }
+
     private void strategy() {
-        input("秒", delay, 144, 55, 94, s -> delay = s);
+        input(tr("strategy.seconds"), delay, 144, 55, 94, s -> delay = s);
         button(
-                "0 秒",
+                tr("strategy.instant"),
                 244,
                 55,
                 56,
@@ -187,9 +194,9 @@ final class NavigationScreen extends Screen {
                     delay = "0";
                     rebuildWidgets();
                 });
-        input("自动", cap, 144, 82, 94, s -> cap = s);
+        input(tr("common.auto"), cap, 144, 82, 94, s -> cap = s);
         button(
-                "重置",
+                tr("common.reset"),
                 244,
                 82,
                 56,
@@ -198,7 +205,7 @@ final class NavigationScreen extends Screen {
                     rebuildWidgets();
                 });
         button(
-                "落地恢复原槽   " + (INSTANCE.restore ? "开" : "关"),
+                tr("strategy.restore", toggle(INSTANCE.restore)),
                 0,
                 109,
                 146,
@@ -207,7 +214,7 @@ final class NavigationScreen extends Screen {
                     rebuildWidgets();
                 });
         button(
-                "自动第三人称   " + (INSTANCE.autoThirdPerson ? "开" : "关"),
+                tr("strategy.camera", toggle(INSTANCE.autoThirdPerson)),
                 154,
                 109,
                 146,
@@ -216,7 +223,7 @@ final class NavigationScreen extends Screen {
                     rebuildWidgets();
                 });
         button(
-                "长距节省   " + (endurance ? "开" : "关"),
+                tr("strategy.endurance", toggle(endurance)),
                 0,
                 136,
                 endurance ? 146 : 300,
@@ -229,11 +236,13 @@ final class NavigationScreen extends Screen {
     }
 
     private void appearance() {
-        String[] trails = {"红色实线", "青色实线", "金色虚线", "青色点线", "关"};
-        String[] markers = {"落点旗标", "同心圆", "定位框", "关"};
-        String[] details = {"精简", "极简", "隐藏"};
+        String[] trails = {
+            tr("display.red"), tr("display.cyan"), tr("display.gold"), tr("display.dots"), tr("common.off")
+        };
+        String[] markers = {tr("display.flag"), tr("display.rings"), tr("display.box"), tr("common.off")};
+        String[] details = {tr("display.compact"), tr("display.minimal"), tr("display.hidden")};
         button(
-                "航线   " + trails[INSTANCE.trail],
+                tr("display.trail", trails[INSTANCE.trail]),
                 0,
                 57,
                 146,
@@ -242,7 +251,7 @@ final class NavigationScreen extends Screen {
                     rebuildWidgets();
                 });
         button(
-                "目标   " + markers[INSTANCE.marker],
+                tr("display.marker", markers[INSTANCE.marker]),
                 154,
                 57,
                 146,
@@ -251,7 +260,7 @@ final class NavigationScreen extends Screen {
                     rebuildWidgets();
                 });
         button(
-                "状态条   " + details[INSTANCE.detail],
+                tr("display.bar", details[INSTANCE.detail]),
                 0,
                 85,
                 146,
@@ -260,7 +269,7 @@ final class NavigationScreen extends Screen {
                     rebuildWidgets();
                 });
         button(
-                "不透明度   " + INSTANCE.opacity + "%",
+                tr("display.opacity", INSTANCE.opacity),
                 154,
                 85,
                 146,
@@ -269,7 +278,7 @@ final class NavigationScreen extends Screen {
                     rebuildWidgets();
                 });
         button(
-                "航线与目标   " + (INSTANCE.showRoute ? "开" : "关"),
+                tr("display.route", toggle(INSTANCE.showRoute)),
                 0,
                 113,
                 146,
@@ -277,7 +286,7 @@ final class NavigationScreen extends Screen {
                     INSTANCE.showRoute = !INSTANCE.showRoute;
                     rebuildWidgets();
                 });
-        button("调整界面位置…", 154, 113, 146, () -> minecraft.gui.setScreen(new LayoutScreen(this)));
+        button(tr("display.layout"), 154, 113, 146, () -> minecraft.gui.setScreen(new LayoutScreen(this)));
     }
 
     private static int bindingRow(FlightKeys key) {
@@ -289,7 +298,7 @@ final class NavigationScreen extends Screen {
             int y = bindingRow(key);
             String label =
                     binding == key
-                            ? (chord.isEmpty() ? "按键 / Esc 清空" : FlightKeys.describe(chord))
+                            ? (chord.isEmpty() ? tr("keys.capture") : FlightKeys.describe(chord))
                             : key.label();
             button(
                                     label,
@@ -304,7 +313,7 @@ final class NavigationScreen extends Screen {
                             .active =
                     binding == null;
             button(
-                                    "重置",
+                                    tr("common.reset"),
                                     254,
                                     y,
                                     46,
@@ -344,7 +353,7 @@ final class NavigationScreen extends Screen {
 
     private void load() {
         if (!inWorld()) return;
-        empty = "暂无地点";
+        empty = tr("places.empty");
         if (choosing()) entries = book.choices();
         else if (page == Page.PLACES) {
             if (map) {
@@ -358,12 +367,12 @@ final class NavigationScreen extends Screen {
 
     private void directory() {
         if (choosing()) {
-            input("搜索名称、分组或坐标", search, 30, 23, 240, this::filter);
+            input(tr("places.search"), search, 30, 23, 240, this::filter);
             previous = button("<", 30, 181, 42, () -> flip(-1));
             next = button(">", 228, 181, 42, () -> flip(1));
         } else {
             button(
-                                    map ? "Xaero" : "我的地点",
+                                    map ? "Xaero" : tr("places.local"),
                                     0,
                                     47,
                                     74,
@@ -373,9 +382,9 @@ final class NavigationScreen extends Screen {
                                     })
                             .active =
                     MapPoints.installed();
-            input("搜索名称或坐标", search, 79, 47, 124, this::filter);
+            input(tr("places.filter"), search, 79, 47, 124, this::filter);
             button(
-                    "刷新",
+                    tr("places.refresh"),
                     208,
                     47,
                     42,
@@ -383,9 +392,9 @@ final class NavigationScreen extends Screen {
                         book.reload();
                         change(page);
                     });
-            button("新增", 255, 47, 45, () -> edit(null));
-            previous = button("上一页", 0, 184, 70, () -> flip(-1));
-            next = button("下一页", 230, 184, 70, () -> flip(1));
+            button(tr("places.add"), 255, 47, 45, () -> edit(null));
+            previous = button(tr("places.previous"), 0, 184, 70, () -> flip(-1));
+            next = button(tr("places.next"), 230, 184, 70, () -> flip(1));
         }
         refresh();
     }
@@ -432,11 +441,11 @@ final class NavigationScreen extends Screen {
             row.setTooltip(Tooltip.create(Component.literal(place.description())));
             rows.add(row);
             if (choosing()) continue;
-            if (map) rows.add(button("另存本地", 220, y, 80, () -> edit(place)));
+            if (map) rows.add(button(tr("places.copy"), 220, y, 80, () -> edit(place)));
             else {
                 rows.add(
                         button(
-                                place.pin() > 0 ? "取消置顶" : "置顶",
+                                place.pin() > 0 ? tr("places.unpin") : tr("places.pin"),
                                 162,
                                 y,
                                 56,
@@ -446,12 +455,12 @@ final class NavigationScreen extends Screen {
                                             place.withPin(place.pin() == 0 ? book.freePin() : 0))) {
                                         load();
                                         refresh();
-                                    } else notice = "无法保存地点";
+                                    } else notice = tr("places.save_failed");
                                 }));
-                rows.add(button("编辑", 222, y, 37, () -> edit(place)));
+                rows.add(button(tr("places.edit"), 222, y, 37, () -> edit(place)));
                 rows.add(
                         button(
-                                "删除",
+                                tr("places.delete"),
                                 263,
                                 y,
                                 37,
@@ -490,18 +499,18 @@ final class NavigationScreen extends Screen {
     private void editor() {
         if (deleting != null) {
             button(
-                    "确认删除",
+                    tr("places.confirm"),
                     79,
                     128,
                     142,
                     () -> {
                         if (book.replace(deleting, null)) onClose();
-                        else notice = "删除失败";
+                        else notice = tr("places.delete_failed");
                     });
             return;
         }
         input(
-                "地点名称",
+                tr("places.name"),
                 draft[0],
                 0,
                 65,
@@ -513,7 +522,7 @@ final class NavigationScreen extends Screen {
         for (int i = 1; i <= 3; i++) {
             int index = i;
             input(
-                    "整数",
+                    tr("places.integer"),
                     draft[i],
                     (i - 1) * 102,
                     108,
@@ -524,14 +533,14 @@ final class NavigationScreen extends Screen {
                     });
         }
         button(
-                "填入当前位置",
+                tr("places.current"),
                 0,
                 145,
                 146,
                 () -> {
                     var player = minecraft.player;
                     if (!inWorld() || !player.onGround()) {
-                        notice = "请先站稳";
+                        notice = tr("places.still");
                         return;
                     }
                     var p = player.blockPosition();
@@ -541,7 +550,7 @@ final class NavigationScreen extends Screen {
                     notice = "";
                     rebuildWidgets();
                 });
-        save = button("保存地点", 154, 145, 146, this::store);
+        save = button(tr("places.save"), 154, 145, 146, this::store);
         updateSave();
     }
 
@@ -569,7 +578,7 @@ final class NavigationScreen extends Screen {
             if (p.y() <= level.getMinY()
                     || p.y() >= level.getMaxY()
                     || !level.getWorldBorder().isWithinBounds(p.x(), p.z())) {
-                notice = "地点超出世界边界或高度范围";
+                notice = tr("places.bounds");
                 return;
             }
             var site =
@@ -591,20 +600,20 @@ final class NavigationScreen extends Screen {
                             || site.read(new Terrain.Cell(p.x(), p.y(), p.z())) != Terrain.Block.AIR
                             || site.read(new Terrain.Cell(p.x(), p.y() + 1, p.z()))
                                     != Terrain.Block.AIR)) {
-                notice = "请检查落点支撑与站立空间";
+                notice = tr("places.support");
                 return;
             }
             if (!book.replace(editing, p)) {
-                notice = "地点未保存，请检查文件";
+                notice = tr("places.file_error");
                 return;
             }
             map = false;
             search = "";
             offset = 0;
             onClose();
-            notice = unknown ? "已保存，远处地形待复核" : "已保存";
+            notice = unknown ? tr("places.distant") : tr("places.saved");
         } catch (IllegalArgumentException error) {
-            notice = "请填写有效名称和整数坐标";
+            notice = tr("places.invalid");
         }
     }
 
@@ -637,19 +646,19 @@ final class NavigationScreen extends Screen {
         super.extractRenderState(g, x, y, delta);
         var heading =
                 choosing() && owner != null
-                        ? Component.literal("改道")
+                        ? Component.literal(tr("menu.redirect"))
                         : choosing() && inWorld() && minecraft.player.isFallFlying()
-                                ? Component.literal("滑翔中 · 选择目的地")
+                                ? Component.literal(tr("menu.gliding"))
                                 : title;
         g.centeredText(font, heading, width / 2, top + 4, WHITE);
         if (page == Page.STRATEGY) {
-            line(g, "起飞等待（秒）", 0, 61);
-            line(g, "默认烟花上限", 0, 88);
-            if (endurance) line(g, "俯冲最低 Y", 154, 142);
+            line(g, tr("strategy.delay"), 0, 61);
+            line(g, tr("strategy.limit"), 0, 88);
+            if (endurance) line(g, tr("strategy.floor"), 154, 142);
         } else if (page == Page.KEYS) {
-            for (var key : FlightKeys.values()) line(g, key.title, 0, bindingRow(key) + 6);
+            for (var key : FlightKeys.values()) line(g, tr(key.titleKey), 0, bindingRow(key) + 6);
         } else if (page == Page.PLACES || choosing()) renderPlaces(g);
-        String hint = INSTANCE.readOnly ? "设置文件损坏，已使用默认值" : notice;
+        String hint = INSTANCE.readOnly ? tr("menu.read_only") : notice;
         g.text(
                 font,
                 fit(font, hint, choosing() ? 240 : 194),
@@ -659,18 +668,18 @@ final class NavigationScreen extends Screen {
     }
 
     private void renderPlaces(GuiGraphicsExtractor g) {
-        if (!inWorld()) line(g, "请先进入未开放的单人世界", 0, 100);
+        if (!inWorld()) line(g, tr("menu.world"), 0, 100);
         else if (draft != null) {
-            line(g, "名称（必填）", 0, 51);
+            line(g, tr("places.required"), 0, 51);
             line(g, "X", 0, 94);
-            line(g, "脚底 Y", 102, 94);
+            line(g, tr("places.feet"), 102, 94);
             line(g, "Z", 204, 94);
         } else if (deleting != null) {
-            line(g, "确认删除「" + deleting.name() + "」？", 0, 82);
+            line(g, tr("places.delete_prompt", deleting.name()), 0, 82);
             line(g, deleting.coords(), 0, 100);
         } else if (pages == 0)
             g.centeredText(
-                    font, entries.isEmpty() ? empty : "没有匹配的地点", width / 2, top + 111, 0xFFCDD4E0);
+                    font, entries.isEmpty() ? empty : tr("places.no_match"), width / 2, top + 111, 0xFFCDD4E0);
         else if (pages > 1)
             g.centeredText(
                     font,

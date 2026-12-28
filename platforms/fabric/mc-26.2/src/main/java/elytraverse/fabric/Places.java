@@ -2,6 +2,8 @@ package elytraverse.fabric;
 
 import elytraverse.client.Place;
 
+import static elytraverse.fabric.Messages.tr;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.level.storage.LevelResource;
@@ -62,7 +64,7 @@ final class Places {
     }
 
     String warning() {
-        return broken ? "地点文件读取失败，已保护原文件" : "";
+        return broken ? tr("places.read_only") : "";
     }
 
     List<Place> ordered() {

@@ -69,8 +69,8 @@ python tools/analysis/motion.py "<游戏目录>/logs/elytraverse" > motion.csv
 前瞻扫描按查询时刻保存在 `# heights` 注释中。每行依次为时刻和多组 X、Z、地表上方第一格 Y，未加载列的 Y 记为 `-2147483648`。它们与三维方块记录分开。复核时使用原始文件，避免丢失注释。`decision.columns` 为本次查询的列数，`ridgeY` 为越过山脊的高度建议，`ceilingY` 为顶板下建议的脚底高度上限，`climbY` 为附近坡面给出的提前爬升参考高度，`via` 为临时绕行点，只有其水平坐标参与引导。`corridorAim` 为当前三维通道引导点，紧急避障或制动可以偏离这个方向。
 
 ```sh
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.0+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.0+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.0+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.0+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.1.1+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
 ```

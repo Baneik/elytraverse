@@ -62,6 +62,13 @@ processResources {
 if (flightTest) {
     def navigation = project.hasProperty('flightUi')
     def directory = navigation ? 'build/navigation' : 'build/smoke'
+    def language = project.findProperty('flightLanguage')
+    if (language != null) {
+        if (!navigation || !(language in ['en_us', 'zh_cn']))
+            throw new GradleException('flightLanguage requires flightUi and en_us or zh_cn')
+        directory = "build/navigation-${language}"
+        loom.runs.client { vmArg "-Delytraverse.language=${language}" }
+    }
     def seed = project.findProperty('flightSeed')
     def distance = project.findProperty('flightDistance')
     def angle = project.findProperty('flightAngle')
@@ -163,6 +170,12 @@ if (flightTest) {
             def cfg = new groovy.json.JsonSlurper().parse(new File(resources, 'elytraverse.mixins.json'))
             if (!cfg.required || !cfg.client.containsAll(['TestInputMixin', 'HiddenClientMixin']))
                 throw new GradleException('Missing test isolation')
+            if (language != null) {
+                def root = file(directory)
+                root.mkdirs()
+                new File(root, 'options.txt').setText("version:4903\nlang:${language}\n" +
+                    "onboardAccessibility:false\nfullscreen:false\nsoundCategory_master:0.0\n", 'UTF-8')
+            }
             if (batch != null || endurance) {
                 def root = file(directory)
                 if (new File(root, 'saves').exists()) throw new GradleException('Expected a fresh test directory')
@@ -193,6 +206,7 @@ if (!flightTest) {
             new java.util.zip.ZipFile(artifact.get().asFile).withCloseable { zip ->
                 def paths = zip.entries().collect { it.name }
                 def required = ['LICENSE', 'assets/elytraverse/icon.png',
+                    'assets/elytraverse/lang/en_us.json', 'assets/elytraverse/lang/zh_cn.json',
                     'elytraverse/core/Cruise.class', 'elytraverse/client/Preflight.class',
                     'elytraverse/fabric/Elytraverse.class', 'elytraverse/fabric/mixin/MovementMixin.class']
                 if (!paths.containsAll(required)) throw new GradleException("Missing entries: " + (required - paths))
@@ -200,6 +214,17 @@ if (!flightTest) {
                 if (leaks) throw new GradleException("Test code in release: " + leaks)
                 def readJson = { name ->
                     zip.getInputStream(zip.getEntry(name)).withCloseable { new groovy.json.JsonSlurper().parse(it) }
+                }
+                def english = readJson('assets/elytraverse/lang/en_us.json')
+                def chinese = readJson('assets/elytraverse/lang/zh_cn.json')
+                if (english.isEmpty() || english.keySet() != chinese.keySet())
+                    throw new GradleException('English and Chinese translation keys differ')
+                english.each { key, value ->
+                    def other = chinese[key]
+                    if ([value, other].any { !(it instanceof String) || it.isBlank() ||
+                            it.replace('%%', '').replace('%s', '').contains('%') } ||
+                            value.count('%s') != other.count('%s'))
+                        throw new GradleException("Invalid translation or placeholders for ${key}")
                 }
                 def meta = readJson('fabric.mod.json')
                 def mixins = readJson('elytraverse.mixins.json')
