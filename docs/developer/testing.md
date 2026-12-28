@@ -51,14 +51,14 @@
 
 用 `-PflightTest -PflightAir` 验证推进中选点延后改道、撤回改道、无支撑时保留原航线、改道后的剩余额度与切槽恢复、主动接管后重新选点和零烟花续飞。用 `-PflightTest -PflightBatch=32101 -PflightCount=18` 单独运行自然地形随机批次，详见[评测方法](../../research/notes/evaluation.md)。
 
-## 26.2 独立服务端
+## 独立服务端
 
-使用 JDK 25 和 Python 3.13+。先构建一次 26.2，确保本地 Loom 缓存含原版服务端及依赖。脚本以离线 Gradle 构建隐藏的测试客户端，只在本机回环地址启动服务端，默认使用原版。使用隔离的开发玩家，服务端关闭在线认证，每次运行都在 `platforms/fabric/mc-26.2/build/dedicated/` 下新建目录。请勿将该实例暴露到网络。
+使用 JDK 25 和 Python 3.13+。先构建一次要验证的游戏版本，确保本地 Loom 缓存含原版服务端及依赖。`--mc` 与 Gradle 的 `-Pmc` 使用相同的版本号，默认均为 26.2。脚本以离线 Gradle 构建隐藏的测试客户端，只在本机回环地址启动服务端，默认使用原版。使用隔离的开发玩家，服务端关闭在线认证和白名单，每次运行都在 `platforms/fabric/mc-<版本>/build/dedicated/` 下新建目录。请勿将该实例暴露到网络。
 
 阅读并接受 [Minecraft EULA](https://www.minecraft.net/eula) 后才可传入 `--accept-eula`。它只在本次生成的服务端目录中写入确认。
 
 ```sh
-python tools/verify_server.py --accept-eula
+python tools/verify_server.py --accept-eula --mc 1.21.1 --rtt 100 --jitter 75 --seed 8472 --cases main offhand pack swap outfit redirect resume divert divert-cancel divert-exit
 python tools/verify_server.py --accept-eula --rtt 100 --cases main pack divert-exit
 python tools/verify_server.py --accept-eula --rtt 125 --jitter 75 --cases outfit nearby-exit
 python tools/verify_server.py --accept-eula --rtt 125 --jitter 75 --cases worn unbreaking
@@ -68,13 +68,15 @@ python tools/verify_server.py --accept-eula --stall-ms 300 --rtt 100 --jitter 50
 python tools/verify_server.py --accept-eula --stall-at touch --stall-ms 600 --cases divert-exit
 ```
 
+发布前对[版本表](build.md)中每个游戏版本分别执行第一条命令，替换 `--mc`。检查最后一行是 `Dedicated checks passed`。
+
 默认检查联机开关、地点保存、主手和副手点火、背包取用、备用鞘翅、空中改道、重新接手以及两种备降设置。备降用例在起飞后由服务端封闭通道。`divert-cancel` 在首次站稳后主动接管，确认复核结束之前不会断线。`divert-exit` 会断开连接，必须放在最后。额外的 `correction` 用服务端传送制造空中位置突变，检查立即交还控制且不暂停或退出。另可用 `damage` 注入 1 点撞墙伤害，验证接管和日志里的伤害类型。两项均需放在最后或单独运行。
 
 `outfit` 和 `nearby-exit` 从穿着钻石胸甲、背包内备有鞘翅和烟花的状态出发。前者正常抵达，后者在 384 格外的平地目标头顶放置障碍，核对目标首次预检尚未加载、改道分段、两段总消耗、着陆偏差及退出后重连的装备。退出用例放在最后。
 
 `worn` 与 `unbreaking` 在 1600 格平地航线上对照同样剩余 48 点耐久的鞘翅。前者应在地面因时限不足拒飞，后者带耐久 III，应在消耗超过原有 900 Tick 时间预算后站稳。核对剩余实际耐久和服务端库存，不要求每次随机损耗相同。
 
-### Paper 和 Purpur
+### Paper 和 Purpur（仅 26.2 测试包）
 
 从官方获取 [Paper 26.2 build 135](https://fill.papermc.io/v3/projects/paper/versions/26.2/builds/135) 或 [Purpur 26.2 build 2633](https://api.purpurmc.org/v2/purpur/26.2/2633)，分别保存为 `build/server-jars/paper-26.2-135.jar` 或 `build/server-jars/purpur-26.2-2633.jar`。脚本核对 SHA-256，使用已缓存的原版 JAR 启动，不安装第三方插件。
 
@@ -98,7 +100,7 @@ python tools/verify_server.py --accept-eula --server purpur --rtt 125 --jitter 7
 python tools/verify_server.py --accept-eula --rtt 150 --jitter 150 --seed 20261230 --natural "<批次目录>/batch.jsonl" --terrain "<批次目录>/saves/Batch"
 ```
 
-`-PflightSites` 仅采样，无须预先飞行。批次目录位于 `platforms/fabric/mc-26.2/build/trials/`。`--natural` 读取所有具备起终点的记录，统一使用一级烟花。缺失起点或终点的记录无法复测。为了连续测试，随机航线关闭备降退出。未按坐标站稳的样本记作 `SETUP_FAILED`，保留失败并继续下一条。拒飞、接管和备降均不计为抵达。
+`-PflightSites` 仅采样，无须预先飞行。复测时使用同一版本生成的世界，`--terrain` 仅接受所选版本的构建目录。批次目录位于 `platforms/fabric/mc-26.2/build/trials/`。`--natural` 读取所有具备起终点的记录，统一使用一级烟花。缺失起点或终点的记录无法复测。为了连续测试，随机航线关闭备降退出。未按坐标站稳的样本记作 `SETUP_FAILED`，保留失败并继续下一条。拒飞、接管和备降均不计为抵达。
 
 长途采样可加 `-PflightDistance=2048`。独立服复测时可加 `--natural-rockets 64`（默认 16）并用 `--view-distance 4` 缩短服务端视距（默认 12，测试客户端设置为 7）。自然航线每 5 Tick 在滑翔速度达到水平 0.5 格/Tick 时，沿水平速度方向每 8 格采样一次已加载区块，最远 128 格。`minAhead` 是这些样本中最短的连续已加载距离，−1 表示没有样本。它只作观测，不能证明中间无障碍。
 

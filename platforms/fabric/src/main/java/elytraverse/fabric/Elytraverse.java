@@ -16,7 +16,6 @@ import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.client.command.v2.*;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.*;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -36,8 +35,6 @@ public final class Elytraverse implements ClientModInitializer {
     static final ExecutorService WORKER =
             Executors.newSingleThreadExecutor(
                     Thread.ofPlatform().daemon().name("elytraverse-solver").factory());
-    private static final boolean SERVER_TRIAL = FabricLoader.getInstance()
-            .getModContainer("minecraft").orElseThrow().getMetadata().getVersion().getFriendlyString().equals("26.2");
     private static ClientPacketListener trial;
 
     static Session active;
@@ -75,11 +72,11 @@ public final class Elytraverse implements ClientModInitializer {
     }
 
     static boolean remote(Minecraft mc) {
-        if (!SERVER_TRIAL || mc.player == null || mc.level == null || mc.getSingleplayerServer() != null)
+        if (mc.player == null || mc.level == null || mc.getSingleplayerServer() != null)
             return false;
         var server = mc.getCurrentServer();
         return server != null && !server.isRealm() && !server.ip.isBlank()
-                && mc.getConnection().getConnection().isConnected();
+                && mc.getConnection() != null && mc.getConnection().getConnection().isConnected();
     }
 
     // Permission is scoped to this connection, never to the next server the player joins.

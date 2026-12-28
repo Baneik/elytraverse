@@ -51,9 +51,9 @@ tasks.named('jar') {
 def flightTest = project.hasProperty('flightTest')
 def navigation = project.hasProperty('flightUi')
 def serverPort = project.findProperty('flightServer')?.toString()?.toInteger()
-if (serverPort != null && (!flightTest || mc != '26.2' || !(serverPort in 1024..65535)
+if (serverPort != null && (!flightTest || !(serverPort in 1024..65535)
         || navigation || project.hasProperty('flightBatch') || project.hasProperty('flightEndurance')))
-    throw new GradleException('flightServer needs 26.2, flightTest and a dedicated test port')
+    throw new GradleException('flightServer needs flightTest and a dedicated test port')
 def dataVersion = project.worldVersion
 def sdl = !remap && mc != '26.2'
 def isolation = ['HiddenClientMixin', 'TestInputMixin']
@@ -99,7 +99,8 @@ processResources {
 
 // Exercise the client in a disposable game directory. Never include the harness in release jars.
 if (flightTest) {
-    if (remap && batch == null) throw new GradleException('Use -PflightBatch=<seed> on 1.21.x')
+    if (remap && batch == null && serverPort == null)
+        throw new GradleException('Use -PflightBatch=<seed> or -PflightServer=<port> on 1.21.x')
     def directory = navigation ? 'build/navigation' : 'build/smoke'
     def language = project.findProperty('flightLanguage')
     if (language != null) {
@@ -231,7 +232,8 @@ if (flightTest) {
                 if (new File(root, 'saves').exists()) throw new GradleException('Expected a fresh test directory')
                 println "Elytraverse ${endurance ? 'endurance' : 'batch'} directory ${root.name}"
             }
-            if (remap && !new File(resources, 'fabric.mod.json').text.contains('NaturalBatch'))
+            def expectedClient = serverPort != null ? 'DedicatedChecks' : 'NaturalBatch'
+            if ((serverPort != null || batch != null) && !new File(resources, 'fabric.mod.json').text.contains(expectedClient))
                 throw new GradleException('Missing isolated batch entrypoint')
             def options = ["version:$dataVersion", 'onboardAccessibility:false', 'pauseOnLostFocus:false',
                            'fullscreen:false', 'soundCategory_master:0.0']

@@ -1,4 +1,4 @@
-"""Run a hidden Fabric client against an isolated 26.2 server."""
+"""Run a hidden Fabric client against an isolated matching server."""
 import argparse
 import asyncio
 import hashlib
@@ -16,9 +16,9 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-FABRIC = ROOT / "platforms/fabric/mc-26.2"
+FABRIC = ROOT / "platforms/fabric"
+TARGETS = sorted(p.name[3:] for p in FABRIC.glob("mc-*") if (p / "build.gradle").is_file())
 CACHE = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle"))
-VANILLA = CACHE / "caches/fabric-loom/26.2/minecraft-server.jar"
 # Pin the tested builds. Never download a server implicitly.
 PAPERCLIP = {
     "paper": ("paper-26.2-135.jar", "ef3dbc68b013deafdbbee3bebf1ba351671ebcda94a8f136809b7532d5ba2fe1"),
@@ -26,14 +26,14 @@ PAPERCLIP = {
 }
 
 
-def server_jar(name):
-    manifest = json.loads(VANILLA.with_name("mojang_minecraft_info.json").read_text(encoding="utf-8"))
-    with VANILLA.open("rb") as stream:
+def server_jar(name, vanilla):
+    manifest = json.loads(vanilla.with_name("mojang_minecraft_info.json").read_text(encoding="utf-8"))
+    with vanilla.open("rb") as stream:
         actual = hashlib.file_digest(stream, "sha1").hexdigest()
     if actual != manifest["downloads"]["server"]["sha1"]:
         raise RuntimeError("Unexpected vanilla server jar")
     if name == "vanilla":
-        return VANILLA
+        return vanilla
     filename, expected = PAPERCLIP[name]
     path = ROOT / "build/server-jars" / filename
     with path.open("rb") as stream:
@@ -48,10 +48,11 @@ def start(args, cwd, **kwargs):
 
 
 class Server:
-    def __init__(self, folder, port, seed, jar, view_distance):
-        if jar != VANILLA:
+    def __init__(self, folder, port, seed, jar, vanilla, args):
+        self.mc = args.mc
+        if jar != vanilla:
             (folder / "cache").mkdir()
-            shutil.copyfile(VANILLA, folder / "cache/mojang_26.2.jar")
+            shutil.copyfile(vanilla, folder / "cache/mojang_26.2.jar")
             (folder / "plugins/bStats").mkdir(parents=True)
             (folder / "plugins/bStats/config.yml").write_text("enabled: false\n")
         self.lines = queue.Queue()
@@ -67,9 +68,9 @@ class Server:
             world = f"level-type=minecraft:normal\nlevel-seed={seed}"
         (folder / "server.properties").write_text(
             f"server-ip=127.0.0.1\nserver-port={port}\nmax-players=1\n"
-            "online-mode=false\nenforce-secure-profile=false\nenable-rcon=false\nenable-query=false\n"
+            "online-mode=false\nwhite-list=false\nenforce-secure-profile=false\nenable-rcon=false\nenable-query=false\n"
             f"{world}\n"
-            f"difficulty=peaceful\nspawn-protection=0\nview-distance={view_distance}\nsimulation-distance=6\n"
+            f"difficulty=peaceful\nspawn-protection=0\nview-distance={args.view_distance}\nsimulation-distance=6\n"
             "gamemode=survival\npause-when-empty-seconds=-1\n")
         self.proc = start(["java", "-Xmx1500M", "-jar", str(jar), "nogui"], folder,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
@@ -130,7 +131,9 @@ class Delay:
         self.port = port
         rng = random.Random(seed)
         self.delays = [rng.randint(rtt - jitter, rtt + jitter) / 2000 for _ in range(256)]
-        self.loop = asyncio.new_event_loop()
+        # The relay only needs TCP streams. On Windows a reset during
+        # disconnect can leave a pending Proactor transport at shutdown.
+        self.loop = asyncio.SelectorEventLoop()
         self.listener = self.loop.run_until_complete(
             asyncio.start_server(self.connect, "127.0.0.1", 0))
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
@@ -197,13 +200,14 @@ def natural_trials(path):
     return seed, flights
 
 
-def copy_regions(world, target, paperclip):
+def copy_regions(world, target, paperclip, mc):
     # A freshly generated canopy can differ even at the same seed. Only copy
     # the generated terrain from a finished test, never the player or level data.
-    relative = Path("dimensions/minecraft/overworld/region")
+    relative = Path("region" if mc.startswith("1.") else "dimensions/minecraft/overworld/region")
+    build = (FABRIC / f"mc-{mc}" / "build").resolve()
     source = (world / relative).resolve(strict=True)
-    if not source.is_relative_to((FABRIC / "build").resolve()):
-        raise ValueError("Use an isolated 26.2 test world under the module build directory")
+    if not source.is_relative_to(build):
+        raise ValueError("Use an isolated matching test world under the module build directory")
     dest = target / relative
     dest.mkdir(parents=True)
     files = [p for p in source.iterdir() if re.fullmatch(r"r\.-?\d+\.-?\d+\.mca", p.name)
@@ -216,7 +220,7 @@ def copy_regions(world, target, paperclip):
         original = source.parent / settings
         if not original.is_file():
             original = world / settings
-        if not original.resolve(strict=True).is_relative_to((FABRIC / "build").resolve()):
+        if not original.resolve(strict=True).is_relative_to(build):
             raise ValueError("World generation settings outside the test directory")
         output = dest.parent / settings
         output.parent.mkdir(parents=True)
@@ -248,7 +252,10 @@ def setup(server, name, index, sites, natural_rockets):
         slot = "inventory.0"
     chest = "diamond_chestplate" if outfit else f"elytra[damage={432-wings}]"
     if name == "unbreaking":
-        chest = f'elytra[damage={432-wings},enchantments={{"minecraft:unbreaking":3}}]'
+        enchants = '{"minecraft:unbreaking":3}'
+        if server.mc == "1.21.1":
+            enchants = "{levels:" + enchants + "}"
+        chest = f"elytra[damage={432-wings},enchantments={enchants}]"
     server.send("kill @e[type=minecraft:firework_rocket]", "clear @a",
                 f"item replace entity @a armor.chest with {chest}",
                 f"item replace entity @a {slot} with firework_rocket[fireworks={{flight_duration:1}}] {stock}")
@@ -300,7 +307,15 @@ def restored(inventory, equipment):
 
 
 def server_sample(server):
-    pos, inventory, equipment, health, ground = server.observe("Pos", "Inventory", "equipment", "Health", "OnGround")
+    if server.mc == "1.21.1":
+        # Armor and offhand were stored in Inventory before the equipment component.
+        pos, inventory, health, ground = server.observe("Pos", "Inventory", "Health", "OnGround")
+        stacks = re.split(r"(?<=\}), (?=\{)", inventory[1:-1])
+        worn = [s for s in stacks if re.search(r"\bSlot: (102|-106)b", s)]
+        equipment = ", ".join(worn)
+        inventory = ", ".join(s for s in stacks if s not in worn)
+    else:
+        pos, inventory, equipment, health, ground = server.observe("Pos", "Inventory", "equipment", "Health", "OnGround")
     position = json.loads(pos.replace("d", ""))
     hp = float(health.rstrip("f"))
     grounded = ground in ("1b", "true")
@@ -341,8 +356,13 @@ def run(server, client, game, cases, args):
             server.wait("Successfully filled 228 block")
         sample = None
         exit_on_touch = name in ("divert-exit", "nearby-exit")
+        # Watch for touchdown for the entire flight, including long glides
+        # and reduced TPS. Capture server state before the player logs out.
+        deadline = time.monotonic() + 30 + trial["timeoutTicks"] / args.tps
         if exit_on_touch:
-            for _ in range(1200):
+            while time.monotonic() < deadline:
+                if client.poll() is not None or server.proc.poll() is not None:
+                    raise RuntimeError("Test exited before touchdown, see logs")
                 if (game / f"{i}.touch").exists():
                     if args.stall_at == "touch":
                         server.stall(args.stall_ms)
@@ -354,9 +374,7 @@ def run(server, client, game, cases, args):
                 if (game / f"{i}.result").exists():
                     break
                 time.sleep(.05)
-        # A natural route can take most of a pair of wings. Keep the wall
-        # clock watchdog longer than the client limit even at reduced TPS.
-        result = wait(game / f"{i}.result", 30 + trial["timeoutTicks"] / args.tps)
+        result = wait(game / f"{i}.result", deadline - time.monotonic())
         if result["reason"] == "SETUP_FAILED":
             print(name, "SETUP_FAILED", result["last"]["p"], flush=True)
             errors.append(name + ": setup")
@@ -466,12 +484,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--accept-eula", action="store_true", required=True,
                         help="I agree to https://www.minecraft.net/eula for this disposable server")
+    parser.add_argument("--mc", choices=TARGETS, default="26.2")
     parser.add_argument("--server", choices=["vanilla", *PAPERCLIP], default="vanilla")
     checks = ["main", "offhand", "pack", "swap", "redirect", "resume", "divert", "divert-cancel", "divert-exit"]
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--cases", nargs="+", default=checks, choices=checks + [
         "outfit", "nearby-exit", "correction", "damage", "worn", "unbreaking"])
-    source.add_argument("--natural", type=Path, help="Use site pairs from a 26.2 batch.jsonl")
+    source.add_argument("--natural", type=Path, help="Use site pairs from a matching batch.jsonl")
     parser.add_argument("--natural-rockets", type=int, help="Tier 1 rocket count for natural flights (default 16)")
     parser.add_argument("--terrain", type=Path, help="Reuse terrain from an isolated test world with the same seed")
     parser.add_argument("--rtt", type=int, default=0, help="Added round trip delay in ms (0..300)")
@@ -508,21 +527,24 @@ def main():
     seed, cases = natural_trials(args.natural) if args.natural else (None, dict.fromkeys(args.cases))
     if any(c in args.cases[:-1] for c in ("divert-exit", "nearby-exit", "correction", "damage")):
         parser.error("Exit, correction and damage trials must be last")
-    jar = server_jar(args.server)
+    if args.server != "vanilla" and args.mc != "26.2":
+        parser.error("Paper and Purpur fixtures are pinned to 26.2")
+    vanilla = CACHE / "caches/fabric-loom" / args.mc / "minecraft-server.jar"
+    jar = server_jar(args.server, vanilla)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         delay = Delay(port, args.rtt, args.jitter, args.seed) if args.rtt else None
     client_port = delay.listener.sockets[0].getsockname()[1] if delay else port
-    root = FABRIC / "build/dedicated" / str(client_port)
+    root = FABRIC / f"mc-{args.mc}" / "build/dedicated" / str(client_port)
     root.mkdir(parents=True)
     print(root, flush=True)
     print(jar.name, "RTT", args.rtt, "+/-", args.jitter, "ms seed", args.seed, "TPS", args.tps,
           "world", seed, "cases", len(cases), "stall", args.stall_ms, args.stall_at, flush=True)
     if args.terrain:
-        copy_regions(args.terrain, root / "world", jar != VANILLA)
+        copy_regions(args.terrain, root / "world", jar != vanilla, args.mc)
     print("Server view distance", args.view_distance, flush=True)
-    server = Server(root, port, seed, jar, args.view_distance)
+    server = Server(root, port, seed, jar, vanilla, args)
     game = root / "game"
     try:
         server.wait("Done (", 150)
@@ -531,8 +553,8 @@ def main():
             print(server.wait(f"Set the target tick rate to {args.tps}"), flush=True)
         wrapper = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
         with (root / "client.log").open("wb") as log:
-            client = start([str(wrapper), "--offline", "--max-workers=3", "-Pmc=26.2", "-PflightTest",
-                            f"-PflightServer={client_port}", ":fabric-26.2:runClient"], ROOT, stdout=log)
+            client = start([str(wrapper), "--offline", "--max-workers=3", f"-Pmc={args.mc}", "-PflightTest",
+                            f"-PflightServer={client_port}", f":fabric-{args.mc}:runClient"], ROOT, stdout=log)
             try:
                 errors = run(server, client, game, cases, args)
             finally:

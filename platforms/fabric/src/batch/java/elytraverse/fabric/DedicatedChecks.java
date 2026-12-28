@@ -9,7 +9,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.PauseScreen;
-import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.client.gui.screens.ConnectScreen;
@@ -73,9 +72,10 @@ public final class DedicatedChecks implements ClientModInitializer {
 
     private void toggle(NavigationScreen screen, String key) {
         String label = tr(key, tr("common.off"));
-        screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+        var button = screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
                 .filter(b -> b.active && b.getMessage().getString().equals(label)).findFirst()
-                .orElseThrow().onPress(new KeyEvent(257, 0, 0));
+                .orElseThrow();
+        BatchWorld.press(button);
     }
 
     // Only inspect chunks the client already has. Never feed the measurement
