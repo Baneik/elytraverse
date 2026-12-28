@@ -23,16 +23,21 @@ final class Places {
     private Places(Minecraft mc) {
         world = mc.level;
         var server = mc.getSingleplayerServer();
-        var save = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
-        String scope =
-                save + "\n" + server.overworld().getSeed() + "\n" + GameData.dimension(world);
+        String origin;
+        if (server != null) {
+            var save = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+            origin = save + "\n" + server.overworld().getSeed();
+        } else {
+            origin = "server\n" + mc.getCurrentServer().ip.strip().toLowerCase(Locale.ROOT);
+        }
+        String scope = origin + "\n" + GameData.dimension(world);
         var id = UUID.nameUUIDFromBytes(scope.getBytes(StandardCharsets.UTF_8));
         file = Settings.ROOT.resolve("places").resolve(id + ".json");
         reload();
     }
 
     static Places get(Minecraft mc) {
-        if (!Elytraverse.local(mc)) return null;
+        if (!Elytraverse.available(mc)) return null;
         if (current == null || !current.valid(mc)) current = new Places(mc);
         return current;
     }
@@ -42,7 +47,7 @@ final class Places {
     }
 
     boolean valid(Minecraft mc) {
-        return mc.level == world && Elytraverse.local(mc);
+        return mc.level == world && Elytraverse.available(mc);
     }
 
     void reload() {

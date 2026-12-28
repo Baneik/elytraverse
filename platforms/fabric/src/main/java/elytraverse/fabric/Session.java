@@ -463,7 +463,7 @@ final class Session {
     }
 
     boolean valid() {
-        return mc.level == world && mc.player == player && local(mc) && player.isAlive();
+        return mc.level == world && mc.player == player && available(mc) && player.isAlive();
     }
 
     void begin(Target goal, int n, boolean exact) {
@@ -1181,13 +1181,21 @@ final class Session {
             log.event("restoreSlot", "restored", supply.restore(player.getInventory()));
         if (valid()) log.event("final", "actual", Sample.capture(player));
         if (cruise != null) log.event("cruise", "work", totalWork, "targetKnown", seen);
-        boolean pause = emergency(reason);
+        boolean emergency = emergency(reason);
+        boolean pause = emergency && local(mc);
+        // Only the verified settlement path in after() can authorize a remote exit.
+        boolean logout = reason.equals("DIVERTED") && diversion != null && stable >= 20
+                && valid() && remote(mc) && Settings.INSTANCE.disconnectOnDiversion
+                && player.onGround() && !player.isFallFlying() && velocity(player).horizontal() < .1;
+        if (logout) log.event("disconnectOnDiversion", "stable", stable);
         // The integrated server pauses asynchronously. This records the request only.
-        if (pause) {
-            if (Game.screen(mc) != null) Game.open(mc, null);
-            mc.pauseGame(false);
-        }
+        if (emergency && (pause || !player.onGround()) && Game.screen(mc) != null) Game.open(mc, null);
+        if (pause) mc.pauseGame(false);
         log.end(reason, phase(), task, pause);
+        if (logout) {
+            player.connection.getConnection().disconnect(Component.literal(tr("reason.diverted")));
+            return;
+        }
         String detail = "";
         if (evidence != null && evidence.cell() != null && evidence.attempts() <= 1) {
             var c = evidence.cell();

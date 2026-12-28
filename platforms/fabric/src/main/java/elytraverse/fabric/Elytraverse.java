@@ -16,11 +16,13 @@ import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.client.command.v2.*;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.*;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.*;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.ChunkPos;
@@ -34,6 +36,10 @@ public final class Elytraverse implements ClientModInitializer {
     static final ExecutorService WORKER =
             Executors.newSingleThreadExecutor(
                     Thread.ofPlatform().daemon().name("elytraverse-solver").factory());
+    private static final boolean SERVER_TRIAL = FabricLoader.getInstance()
+            .getModContainer("minecraft").orElseThrow().getMetadata().getVersion().getFriendlyString().equals("26.2");
+    private static ClientPacketListener trial;
+
     static Session active;
     static String lastResult;
     static Path lastDirectory;
@@ -68,6 +74,27 @@ public final class Elytraverse implements ClientModInitializer {
         return mc.player != null && mc.level != null && server != null && !server.isPublished();
     }
 
+    static boolean remote(Minecraft mc) {
+        if (!SERVER_TRIAL || mc.player == null || mc.level == null || mc.getSingleplayerServer() != null)
+            return false;
+        var server = mc.getCurrentServer();
+        return server != null && !server.isRealm() && !server.ip.isBlank()
+                && mc.getConnection().getConnection().isConnected();
+    }
+
+    // Permission is scoped to this connection, never to the next server the player joins.
+    static void toggleTrial(Minecraft mc) {
+        if (active == null && remote(mc)) trial = trial == mc.getConnection() ? null : mc.getConnection();
+    }
+
+    static boolean available(Minecraft mc) {
+        return local(mc) || trial != null && trial == mc.getConnection() && remote(mc);
+    }
+
+    static String unavailableMessage(Minecraft mc, String key) {
+        return tr(remote(mc) ? "chat.server_disabled" : key);
+    }
+
     static void stop(String reason) {
         if (active == null) return;
         var previous = active;
@@ -86,13 +113,13 @@ public final class Elytraverse implements ClientModInitializer {
 
     // A choice from an old menu must never launch a fresh flight after a stop.
     static void choose(Minecraft mc, Place point, Session owner) {
-        if (active != owner || !local(mc)) return;
+        if (active != owner || !available(mc)) return;
         if (owner == null) depart(mc, point);
         else owner.redirect(point);
     }
 
     static void depart(Minecraft mc, Place point) {
-        if (active != null || !local(mc) || Game.screen(mc) != null) return;
+        if (active != null || !available(mc) || Game.screen(mc) != null) return;
         begin(mc, point.target(), Settings.INSTANCE.cap, false, point);
     }
 
@@ -104,8 +131,8 @@ public final class Elytraverse implements ClientModInitializer {
         }
         FlightKeys.reset();
         stop("REPLACED");
-        if (!local(mc)) {
-            notifyPlayer(mc, tr("chat.local"));
+        if (!available(mc)) {
+            notifyPlayer(mc, unavailableMessage(mc, "chat.local"));
             return;
         }
         active = new Session(mc, point);
@@ -172,8 +199,8 @@ public final class Elytraverse implements ClientModInitializer {
     }
 
     static int aim(Minecraft mc, int n) {
-        if (!local(mc)) {
-            notifyPlayer(mc, tr("chat.local"));
+        if (!available(mc)) {
+            notifyPlayer(mc, unavailableMessage(mc, "chat.local"));
             return 0;
         }
         var p = mc.player;
@@ -327,7 +354,7 @@ public final class Elytraverse implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(
                 mc -> {
                     try {
-                        if (!mc.isPaused()) GlideWatch.sample(local(mc) ? mc.player : null);
+                        if (!mc.isPaused()) GlideWatch.sample(available(mc) ? mc.player : null);
                         if (active != null && active.valid()) active.after();
                     } catch (RuntimeException e) {
                         failed(e);
@@ -339,6 +366,7 @@ public final class Elytraverse implements ClientModInitializer {
                 (handler, mc) ->
                         mc.execute(
                                 () -> {
+                                    if (trial == handler) trial = null;
                                     if (mc.getConnection() != null && mc.getConnection() != handler)
                                         return;
                                     GlideWatch.sample(null);

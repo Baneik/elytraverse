@@ -147,7 +147,7 @@ public final class CruiseAudit {
                                     control.actions(),
                                     input.confirmations().contains(tick),
                                     input.burns().getOrDefault(tick, 0)));
-            var predicted = pilot.observe(real.velocity());
+            var predicted = pilot.observeLive(real.velocity());
             if (!real.position().equals(predicted.position())
                     || !real.velocity().equals(predicted.velocity())
                     || real.result() != predicted.result())

@@ -157,6 +157,7 @@ final class Journal {
                 .getMetadata().getVersion().getFriendlyString();
         summary.put("schema", 1);
         summary.put("minecraft", minecraft);
+        summary.put("remote", Elytraverse.remote(net.minecraft.client.Minecraft.getInstance()));
         summary.put("mod", version);
         summary.put("dimension", dimension);
         summary.put("mode", kind);
@@ -232,7 +233,8 @@ final class Journal {
         if (event.equals("start")) summary.put("started", true);
         boolean retain = switch (event) {
             case "target", "plan", "redirect", "resume", "continue", "invalidation", "exception",
-                    "velocityDrift", "diversion", "support", "refused", "wingSwap", "cruise" -> true;
+                    "velocityDrift", "diversion", "support", "refused", "wingSwap", "cruise",
+                    "disconnectOnDiversion" -> true;
             default -> false;
         };
         if (!retain && !tracing()) return;

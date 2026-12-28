@@ -40,4 +40,4 @@
 
 ---
 
-当前仅支持未开放局域网的单人世界。复杂洞穴里可能找不到通路。[使用边界与常见问题](docs/user/guide.md) · [参与开发](CONTRIBUTING.md) · [GPL-3.0-only](LICENSE)
+正式版支持未开放局域网的单人世界。26.2 测试版还提供[联机试飞](docs/user/guide.md#联机试飞)。复杂洞穴里可能找不到通路。[使用边界与常见问题](docs/user/guide.md) · [参与开发](CONTRIBUTING.md) · [GPL-3.0-only](LICENSE)

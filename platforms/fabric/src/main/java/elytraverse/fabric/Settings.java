@@ -15,7 +15,7 @@ import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
 
-/** Preferences are global. Place files are keyed separately for each local save and dimension. */
+/** Preferences are global. Place files are keyed separately for each save or server and dimension. */
 final class Settings {
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().create();
     static final Path ROOT = FabricLoader.getInstance().getConfigDir().resolve("elytraverse");
@@ -23,7 +23,7 @@ final class Settings {
     static final Settings INSTANCE = load();
 
     int delay = 40, cap = -1;
-    boolean endurance, diagnostics;
+    boolean endurance, diagnostics, disconnectOnDiversion;
     transient boolean batch;
     int cycleFloor = Endurance.DEFAULT_FLOOR;
     static final int MIN_FLOOR = -64, MAX_FLOOR = 512;

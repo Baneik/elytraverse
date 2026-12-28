@@ -307,7 +307,7 @@ public enum FlightKeys {
             var selection = wheel;
             clearSelection();
             if (active != null && !active.canRedirect()) return;
-            if (book == null) notifyPlayer(mc, tr("chat.local"));
+            if (book == null) notifyPlayer(mc, Elytraverse.unavailableMessage(mc, "chat.local"));
             else if (selection == null)
                 Game.open(mc, new NavigationScreen(null, NavigationScreen.Page.SELECT));
             else if (selection.chosen() != null) choose(mc, selection.chosen(), active);

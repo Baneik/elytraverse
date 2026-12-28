@@ -27,7 +27,9 @@ Install [Fabric](https://fabricmc.net/use/installer/) for your Minecraft Java ve
 | **Fly or reroute** | Hold <kbd>&#96;</kbd> below Esc, scroll to a destination, then release. Tap for a searchable list. |
 | **Take control** | Double-tap <kbd>Left Ctrl</kbd>. Press <kbd>Esc</kbd> while holding the selector to cancel just the selection. |
 
-Try a wide, visible landing spot first. Flights consume rockets and wing durability. A blocked route can end in a diversion or a request to pause midair. **Stay nearby and be ready to take over.** Only single-player worlds closed to LAN are supported.
+Try a wide, visible landing spot first. Flights consume rockets and wing durability. A blocked route can end in a diversion or a request to pause midair. **Stay nearby and be ready to take over.** The stable release supports single-player worlds closed to LAN.
+
+**26.2 alpha** · On a server that allows automated flight, open **G → Strategy → Server trial** for the current connection. **Exit on diversion** optionally disconnects after a confirmed alternate landing. It defaults to off. The server keeps running during menus and emergencies. Stay ready to take over.
 
 ### Beyond the horizon
 

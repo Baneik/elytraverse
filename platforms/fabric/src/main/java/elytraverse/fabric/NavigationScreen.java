@@ -234,6 +234,17 @@ final class NavigationScreen extends GameScreen {
                     rebuildWidgets();
                 });
         if (endurance) input("Y", floor, 238, 136, 62, s -> floor = s);
+        if (Elytraverse.remote(minecraft)) {
+            button(tr("strategy.server", toggle(Elytraverse.available(minecraft))), 0, 163, 146, () -> {
+                Elytraverse.toggleTrial(minecraft);
+                book = Places.get(minecraft);
+                rebuildWidgets();
+            }).active = Elytraverse.active == null;
+            button(tr("strategy.logout", toggle(INSTANCE.disconnectOnDiversion)), 154, 163, 146, () -> {
+                INSTANCE.disconnectOnDiversion = !INSTANCE.disconnectOnDiversion;
+                rebuildWidgets();
+            });
+        }
     }
 
     private void appearance() {
@@ -673,7 +684,7 @@ final class NavigationScreen extends GameScreen {
     }
 
     private void renderPlaces(Canvas g) {
-        if (!inWorld()) line(g, tr("menu.world"), 0, 100);
+        if (!inWorld()) line(g, Elytraverse.unavailableMessage(minecraft, "menu.world"), 0, 100);
         else if (draft != null) {
             line(g, tr("places.required"), 0, 51);
             line(g, "X", 0, 94);
