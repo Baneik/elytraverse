@@ -3,7 +3,7 @@
   "id": "elytraverse",
   "version": "${version}",
   "name": "Elytraverse",
-  "description": "Choose a destination and let your Elytra take you there. Terrain-aware navigation for single-player worlds.",
+  "description": "Choose a destination and let your Elytra take you there. Client-side navigation with terrain-aware takeoff, cruise and landing.",
   "environment": "client",
   "entrypoints": {
     "client": [

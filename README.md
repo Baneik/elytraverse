@@ -6,11 +6,12 @@
 
 <p align="center">
   <strong>选好落点，剩下的路交给鞘翅。</strong><br>
-  Minecraft Java 1.21.1 / 1.21.11 / 26.2 / 26.3 / 26.4 / 26.4.1　·　Fabric　·　单人世界
+  Minecraft Java 1.21.1 / 1.21.11 / 26.2 / 26.3 / 26.4 / 26.4.1　·　Fabric　·　单人世界与 26.2 联机
 </p>
 
 <p align="center">
   <a href="README.en.md">English</a>　·　
+  <a href="https://github.com/Baneik/elytraverse/releases/latest">下载</a>　·　
   <a href="docs/user/guide.md">飞行手册</a>　·　
   <a href="docs/developer/build.md">从源码构建</a>　·　
   <a href="research/README.md">飞行研究</a>
@@ -20,7 +21,7 @@
 
 ### 第一次起飞
 
-将与你的游戏版本匹配的 **Elytraverse** 和 [Fabric API](https://modrinth.com/mod/fabric-api) 放入 [Fabric](https://fabricmc.net/use/installer/) 实例的 `mods` 目录。还没有 JAR？[从源码构建](docs/developer/build.md)。把鞘翅和普通烟花放进背包，在开阔处站稳。起飞时翼途会自动穿上鞘翅，落地后尝试换回原来的胸甲。
+将与你的游戏版本匹配的 **Elytraverse** 和 [Fabric API](https://modrinth.com/mod/fabric-api) 放入 [Fabric](https://fabricmc.net/use/installer/) 实例的 `mods` 目录。把鞘翅和普通烟花放进背包，在开阔处站稳。起飞时翼途会自动穿上鞘翅，落地后尝试换回原来的胸甲。
 
 | | 操作 |
 | --- | --- |
@@ -29,6 +30,10 @@
 | **接回控制** | 双击 <kbd>左 Ctrl</kbd>。只想退出选点，按住选点键时按 <kbd>Esc</kbd>。 |
 
 > **自动飞行有风险，仍可能撞墙、摔伤或损失物品。** 翼途只能在有限时间内检查已加载的地形，无法保证每次都能安全抵达。请选头顶和前方都开阔、远离岩浆和悬崖的地方起飞，第一次先飞向看得见的宽阔落点。飞行会消耗烟花和鞘翅耐久，请留在电脑前，随时准备接管。
+
+### 在服务器上飞行
+
+**仅限 Minecraft Java 26.2**。服务端无需安装翼途。在允许自动飞行的服务器上，每次连接后按 **G → 策略 → 联机飞行**。联机无法暂停世界，请留意接管提示。也可以开启[备降后退出](docs/user/guide.md#联机飞行)，在备降点站稳后自动断开连接。
 
 ### 飞出视距，也能找到回家的路
 
@@ -40,4 +45,4 @@
 
 ---
 
-正式版支持未开放局域网的单人世界。26.2 测试版还提供[联机试飞](docs/user/guide.md#联机试飞)。复杂洞穴里可能找不到通路。[使用边界与常见问题](docs/user/guide.md) · [参与开发](CONTRIBUTING.md) · [GPL-3.0-only](LICENSE)
+六个版本均支持未开放局域网的单人世界。复杂洞穴里可能找不到通路。[使用边界与常见问题](docs/user/guide.md) · [参与开发](CONTRIBUTING.md) · [GPL-3.0-only](LICENSE)

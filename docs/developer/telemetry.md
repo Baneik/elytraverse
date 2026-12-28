@@ -4,7 +4,7 @@
 
 ## 联机记录
 
-`summary.json` 中的 `remote` 标识联机试飞，记录不包含服务器地址。`disconnectOnDiversion.stable` 记录备降退出时已连续站稳的 Tick 数，表示客户端请求断开连接。是否已经离线需以服务器记录为准。联机时 `pauseRequested` 始终为 `false`。
+`summary.json` 中的 `remote` 标识联机飞行，记录不包含服务器地址。`disconnectOnDiversion.stable` 记录备降退出时已连续站稳的 Tick 数，表示客户端请求断开连接。是否已经离线需以服务器记录为准。联机时 `pauseRequested` 始终为 `false`。
 
 ## 判断一次失败
 
@@ -96,8 +96,8 @@ python tools/analysis/motion.py "<游戏目录>/logs/elytraverse" > motion.csv
 下例使用 26.2。请按摘要中的 `minecraft` 和 `mod` 选择与记录匹配的 JAR，以免角度取整或低速制动差异影响回放。
 
 ```sh
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.4+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.4+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.4+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0-alpha.4+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.3.0+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
 ```
