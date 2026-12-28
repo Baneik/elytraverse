@@ -230,17 +230,28 @@ def setup(server, name, index, sites):
     tunnel = name.startswith("divert")
     y = 200 if tunnel else -60
     stock = 2 if tunnel else 16
-    wings = 8 if name == "swap" else 432
+    outfit = name in ("outfit", "nearby-exit")
+    wings = 0 if outfit else 8 if name == "swap" else 432
     if sites:
         origin, goal = sites
     else:
         distance = 150 if tunnel else {"main": 64, "offhand": 160, "pack": 320, "swap": 480,
+                                       "outfit": 160, "nearby-exit": 384,
                                        "redirect": 320, "resume": 320, "correction": 320, "damage": 320}[name]
         origin, goal = dict(x=0, y=y, z=0), dict(x=0, y=y, z=distance)
     slot = {"offhand": "weapon.offhand", "pack": "inventory.0"}.get(name, "hotbar.0")
+    if outfit:
+        slot = "inventory.0"
+    chest = "diamond_chestplate" if outfit else f"elytra[damage={432-wings}]"
     server.send("kill @e[type=minecraft:firework_rocket]", "clear @a",
-                f"item replace entity @a armor.chest with elytra[damage={432-wings}]",
+                f"item replace entity @a armor.chest with {chest}",
                 f"item replace entity @a {slot} with firework_rocket[fireworks={{flight_duration:1}}] {stock}")
+    if outfit:
+        server.send("item replace entity @a inventory.1 with elytra")
+    if name == "nearby-exit":
+        server.send("forceload add 0 384")
+        time.sleep(1)
+        server.send("setblock 0 -59 384 stone")
     if name == "swap":
         server.send("item replace entity @a inventory.0 with elytra[damage=348]")
     if tunnel:
@@ -272,6 +283,13 @@ def equipped_wings(equipment):
         return None
     damage = re.search(r'"minecraft:damage": (\d+)', equipment)
     return 432 - int(damage[1] if damage else 0)
+
+
+def restored(inventory, equipment):
+    return ('id: "minecraft:diamond_chestplate"' in equipment
+            and inventory.count('id: "minecraft:elytra"') == 1
+            and 'id: "minecraft:diamond_chestplate"' not in inventory
+            and 'id: "minecraft:elytra"' not in equipment)
 
 
 def server_sample(server):
@@ -315,8 +333,9 @@ def run(server, client, game, cases, args):
             server.send("fill -9 200 80 9 211 80 stone")
             server.wait("Successfully filled 228 block")
         sample = None
-        if name == "divert-exit":
-            for _ in range(500):
+        exit_on_touch = name in ("divert-exit", "nearby-exit")
+        if exit_on_touch:
+            for _ in range(1200):
                 if (game / f"{i}.touch").exists():
                     if args.stall_at == "touch":
                         server.stall(args.stall_ms)
@@ -334,13 +353,13 @@ def run(server, client, game, cases, args):
             errors.append(name + ": setup")
             continue
         summary = wait(game / "logs/elytraverse" / result["run"] / "summary.json", 12)
-        expected = "DIVERTED" if name.startswith("divert") else "SUCCESS"
+        expected = "DIVERTED" if name.startswith("divert") or exit_on_touch else "SUCCESS"
         if name == "divert-cancel":
             expected = "CANCELLED"
             wait(game / f"{i}.touch", 1)
         p = result["last"]
         print(name, result["reason"], "left", result["left"], "pos", p["p"], "wings", p["wings"],
-              "stock", result["stock"], "used", summary["ignitions"], flush=True)
+              "stock", result["stock"], "used on last leg", summary["ignitions"], flush=True)
         if summary["reason"] != result["reason"] or not summary["remote"] or summary["pauseRequested"]:
             errors.append(name + ": incorrect world type")
         if name in ("correction", "damage"):
@@ -353,7 +372,7 @@ def run(server, client, game, cases, args):
             if result["left"] or not observed or not p["gliding"] or "disconnectOnDiversion" in summary:
                 errors.append(name + ": missed airborne handover")
             continue
-        if (result["reason"] != expected or result["left"] != (name == "divert-exit")
+        if (result["reason"] != expected or result["left"] != exit_on_touch
                 or result["left"] != ("disconnectOnDiversion" in summary)
                 or result["left"] and summary["disconnectOnDiversion"]["stable"] < 20):
             errors.append(name + ": result")
@@ -373,6 +392,14 @@ def run(server, client, game, cases, args):
                     or abs(pos[1] - goal["y"]) > .001):
                 errors.append(name + ": missed destination")
         remaining = trial["stock"] - summary["ignitions"]
+        if name == "nearby-exit":
+            previous = wait(game / f"{i}.air", 1)["run"]
+            first = wait(game / "logs/elytraverse" / previous / "summary.json", 12)
+            remaining -= first["ignitions"]
+            if (summary.get("resume", {}).get("previous") != previous
+                    or first["plan"]["targetKnown"] or first["reason"] != "REDIRECTED"
+                    or "nearby" not in summary or math.dist(pos, [.5, -60, 384.5]) > 2.17):
+                errors.append(name + ": missed nearby pad")
         if name in ("redirect", "resume"):
             previous = wait(game / f"{i}.air", 1)["run"]
             first = wait(game / "logs/elytraverse" / previous / "summary.json", 12)
@@ -388,9 +415,14 @@ def run(server, client, game, cases, args):
             errors.append(name + ": server rocket stock")
         if name.startswith("divert") and remaining != 1:
             errors.append(name + ": missing reserve")
-        if equipped_wings(equipment) != p["wings"]:
+        outfit = name in ("outfit", "nearby-exit")
+        if outfit:
+            if (p["wings"] or not restored(inventory, equipment)
+                    or not summary.get("restoreChest", {}).get("restored")):
+                errors.append(name + ": armor not restored")
+        elif equipped_wings(equipment) != p["wings"]:
             errors.append(name + ": server chest")
-        if name == "divert-exit" and result["left"]:
+        if exit_on_touch and result["left"]:
             (game / "rejoin").touch()
             rejoined = wait(game / f"{i + 1}.rejoined", 40)
             last = rejoined["last"]
@@ -400,7 +432,8 @@ def run(server, client, game, cases, args):
                     or last["wings"] != p["wings"] or rejoined["stock"] != remaining
                     or math.dist(pos, [last["p"][k] for k in "xyz"]) > .005
                     or math.dist(pos, saved_pos) > .005 or saved_hp != hp or not standing
-                    or rocket_stock(bag) != remaining or equipped_wings(gear) != p["wings"]):
+                    or rocket_stock(bag) != remaining
+                    or (not restored(bag, gear) if outfit else equipped_wings(gear) != p["wings"])):
                 errors.append(name + ": rejoin")
         if name == "swap" and not 5 < p["wings"] <= 84:
             errors.append(name + ": wings")
@@ -414,7 +447,7 @@ def main():
     parser.add_argument("--server", choices=["vanilla", *PAPERCLIP], default="vanilla")
     checks = ["main", "offhand", "pack", "swap", "redirect", "resume", "divert", "divert-cancel", "divert-exit"]
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--cases", nargs="+", default=checks, choices=checks + ["correction", "damage"])
+    source.add_argument("--cases", nargs="+", default=checks, choices=checks + ["outfit", "nearby-exit", "correction", "damage"])
     source.add_argument("--natural", type=Path, help="Use site pairs from a 26.2 batch.jsonl")
     parser.add_argument("--terrain", type=Path, help="Reuse terrain from an isolated test world with the same seed")
     parser.add_argument("--rtt", type=int, default=0, help="Added round trip delay in ms (0..300)")
@@ -442,8 +475,8 @@ def main():
     if len(set(args.cases)) != len(args.cases):
         parser.error("Choose each case once")
     seed, cases = natural_trials(args.natural) if args.natural else (None, dict.fromkeys(args.cases))
-    if any(c in args.cases[:-1] for c in ("divert-exit", "correction", "damage")):
-        parser.error("divert-exit, correction or damage must be last")
+    if any(c in args.cases[:-1] for c in ("divert-exit", "nearby-exit", "correction", "damage")):
+        parser.error("Exit, correction and damage trials must be last")
     jar = server_jar(args.server)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

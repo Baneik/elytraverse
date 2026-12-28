@@ -191,7 +191,7 @@ public final class DedicatedChecks implements ClientModInitializer {
         report("result", Map.of("reason", reason, "left", left, "last", last,
                 "stock", left ? -1 : stock(mc), "run", Elytraverse.lastDirectory.getFileName().toString()));
         System.out.println("DEDICATED " + trial.name + " " + reason + " disconnected=" + left);
-        if (left && trial.name.equals("divert-exit")) connecting = joined = false;
+        if (left && trial.name.endsWith("-exit")) connecting = joined = false;
         trial = null;
         submitted = ignited = signalled = touched = false;
         index++;
