@@ -21,7 +21,7 @@ def reversed_move(first, second):
     return length > 0 and sum(x * y for x, y in zip(first, second)) < math.cos(math.radians(150)) * length
 
 
-def evidence(events, row, sites):
+def evidence(events, row, sites, previous=None):
     """Check actual samples independently of the solver's end status and stable counter."""
     start, goal = sites["start"], sites["goal"]
     center = dict(x=goal["x"] + .5, y=goal["y"], z=goal["z"] + .5)
@@ -43,6 +43,13 @@ def evidence(events, row, sites):
             target = e["goal"]
         elif e["event"] == "final":
             final = e["actual"]
+        elif e["event"] == "nearby":
+            if e["requested"] != center:
+                flags.add("WRONG_INPUT")
+            landing, radius = e["selected"], .16
+            row["nearby"] = True
+            if previous and (not target or target["center"] != landing or target["radius"] != radius):
+                flags.add("WRONG_INPUT")
         elif e["event"] == "diversion" and e["status"] == "VERIFIED":
             pad = e["site"]["support"]
             landing = dict(x=pad["x"] + .5, y=pad["y"] + 1, z=pad["z"] + .5)
@@ -84,9 +91,9 @@ def evidence(events, row, sites):
                 # impulse between the two observed displacements, even at burnout.
                 move = tuple(a["p"][k] - b["p"][k] for k in "xyz")
                 if last_move:
-                    previous, end, prior, distance = last_move
+                    prior_move, end, prior, distance = last_move
                     if (prior and end["playerTick"] == b["playerTick"] and end["p"] == b["p"]
-                            and reversed_move(previous, move)):
+                            and reversed_move(prior_move, move)):
                         motion[prior + "_reversals_150"] += 1
                         motion["approach_boost_reversals_150"] += prior == "boost" and distance <= 12
                 last_move = move, a, phase, d
@@ -105,7 +112,12 @@ def evidence(events, row, sites):
     if not initial or not target or not final:
         flags.add("MISSING_SAMPLE")
     else:
-        if (target["center"] != center or target["radius"] != .6 or row["level"] != row["tier"]
+        if previous:
+            if (previous["last"] != initial or row["prior_requests"] != previous["requests"]
+                    or row["rockets"] + previous["requests"] != 32 or row["level"] != row["tier"]
+                    or not row["live"]):
+                flags.add("WRONG_RESUME")
+        elif (target["center"] != center or target["radius"] != .6 or row["level"] != row["tier"]
                 or row["rockets"] != 32 or not row["live"]
                 or math.dist([initial["p"][k] for k in "xyz"],
                              [start["x"] + .5, start["y"], start["z"] + .5]) > .001):
@@ -114,12 +126,14 @@ def evidence(events, row, sites):
             flags.add("DAMAGE")
         if initial["count"] - final["count"] != row["requests"]:
             flags.add("INVENTORY")
-        if not final["grounded"] and not row["paused"]:
+        if row["reason"] == "REDIRECTED":
+            row["last"] = final
+        elif not final["grounded"] and not row["paused"]:
             flags.add("NO_PAUSE")
     if row["reason"] in {"SUCCESS", "DIVERTED"} and settled < 20:
         flags.add("UNCONFIRMED")
     if row["reason"] == "DIVERTED":
-        if "prefix_actions" not in row:
+        if "prefix_actions" not in row and not row.get("nearby"):
             flags.add("NO_ALTERNATE")
         if not row["paused"]:
             flags.add("NO_PAUSE")
@@ -174,6 +188,9 @@ def audit(folder, row, jar):
         counts = f"ticks={tail} rockets=0"
         if not (check("diversion.flight", f"SUCCESS {counts}")
                 or row["reason"] != "DIVERTED" and check("diversion.flight", f"RUNNING {counts}", 1)):
+            return "DIVERSION_MISMATCH"
+    elif row["reason"] == "DIVERTED" and row.get("nearby"):
+        if not check("diversion.flight", f'SUCCESS ticks={row["actions"]} rockets={row["requests"]}'):
             return "DIVERSION_MISMATCH"
     elif row["actions"]:
         # CruiseAudit returns 1 for a consistent prefix that has not reached the goal.
@@ -230,8 +247,31 @@ def analyze(root, case, jar=None):
     if row["reason"] != reason or row["reason"] in {"INCOMPLETE", "TRUNCATED"}:
         row["outcome"] = "INVALID_LOG"
         return row
+    previous = None
+    flags = set()
+    if row["nearby"] and row["previous"]:
+        # A natural trial has one requested goal. Check its original leg
+        # separately so the alternate cannot silently renew the trial budget.
+        prior = row["previous"]
+        if Path(prior).name != prior or prior in {".", ".."}:
+            raise ValueError("Invalid prior recording path")
+        prefix = path.parent.parent / prior / "events.jsonl"
+        if not prefix.is_file():
+            row["outcome"] = "MISSING"
+            return row
+        previous = dict(summarize(prefix), tier=row["tier"], paused=False)
+        if previous["reason"] != "REDIRECTED" or previous["next"] != name:
+            row["outcome"] = "INVALID_LOG"
+            return row
+        with prefix.open(encoding="utf-8") as data:
+            flags |= evidence(map(json.loads, data), previous, sites)
+        if "last" not in previous:
+            row["outcome"] = "INVALID_LOG"
+            return row
+        if jar and audit(prefix.parent, previous, jar) != "OK":
+            flags.add("PREVIOUS_MISMATCH")
     with path.open(encoding="utf-8") as data:
-        flags = evidence(map(json.loads, data), row, sites)
+        flags |= evidence(map(json.loads, data), row, sites, previous)
     rejection_cell(path.parent, row, sites["goal"])
     if jar:
         row["audit"] = audit(path.parent, row, jar)

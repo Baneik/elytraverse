@@ -68,6 +68,7 @@ final class Session {
     boolean recording, autoLimit;
     private RocketSupply supply;
     private WingSupply.Outfit outfit;
+    private boolean equipmentReleased;
     private int inventoryCount;
     private String levels = "";
     Place point;
@@ -931,8 +932,12 @@ final class Session {
             }
             // Wait for the countdown, route and stock checks before touching the chest slot.
             if (!airborne && !WingSupply.wearing(player)) {
-                if (unavailable() || !inventoryFree(mc)) {
-                    stop(unavailable() ? "PLAYER_CHANGED" : "INVENTORY_BUSY");
+                if (unavailable()) {
+                    stop("PLAYER_CHANGED");
+                    return;
+                }
+                if (!inventoryFree(mc)) {
+                    stop("INVENTORY_BUSY");
                     return;
                 }
                 var gear = WingSupply.inspect(player);
@@ -1261,6 +1266,8 @@ final class Session {
     }
 
     private void restoreEquipment() {
+        if (equipmentReleased) return;
+        equipmentReleased = true;
         if (supply != null) log.event("restoreSlot", "restored", supply.restore(player.getInventory()));
         if (outfit != null) {
             log.event("restoreChest", "restored", outfit.restore(mc));

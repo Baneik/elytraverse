@@ -29,7 +29,8 @@ def records(data, compact):
         report = json.load(data)
         yield {"event": "begin", "initial": {"p": report.get("origin")}, "mode": report.get("mode", "")}
         # Only include events retained verbatim. Do not estimate missing per-tick statistics.
-        for key in ("target", "plan", "resume", "continue", "redirect", "diversion", "velocityDrift"):
+        for key in ("target", "plan", "resume", "continue", "redirect", "nearby", "diversion",
+                    "equip", "restoreChest", "velocityDrift"):
             if key in report:
                 yield report[key]
         yield dict(report, event="summary")
@@ -51,6 +52,7 @@ def summarize(path):
                selection="", delay_ticks="", auto_limit="", switched_slot="", restored_slot="",
                airborne="", prior_requests="", previous="", next="", redirect_status="",
                velocity_error="", pushable_count="", pushable_types="",
+               nearby=False, equipped_wings="", restored_chest="",
                wing_swaps=0, wing_swap_ticks="", coast_wait_ticks=0, source="events", trace_error="")
     compact = path.name == "summary.json"
     if compact:
@@ -81,6 +83,15 @@ def summarize(path):
                            delay_ticks=event.get("delayTicks", ""), auto_limit=event.get("autoLimit", ""))
                 if origin:
                     row.update(distance=horizontal(origin, goal), height_delta=goal["y"] - origin["y"])
+            elif kind == "nearby":
+                goal, alternate = event["requested"], event["selected"]
+                row.update(nearby=True, diversion="NEARBY", diversion_trigger=event["trigger"])
+                if origin:
+                    row.update(distance=horizontal(origin, goal), height_delta=goal["y"] - origin["y"])
+            elif kind == "equip":
+                row["equipped_wings"] = event["equipped"]
+            elif kind == "restoreChest":
+                row["restored_chest"] = event["restored"]
             elif kind == "hotbar":
                 row["switched_slot"] = event["to"] + 1
             elif kind == "wingSwap" and event["equipped"]:

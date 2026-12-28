@@ -136,6 +136,67 @@ class BatchTest(unittest.TestCase):
         records[-1]["actual"]["p"]["x"] = 4.67
         self.assertEqual(batch.evidence(records, row, self.sites["sites"]), {"OFF_TARGET", "NO_PAUSE"})
 
+    def test_nearby_leg_keeps_the_original_goal_and_budget(self):
+        row, events = self.landing("DIVERTED", 20)
+        row.update(paused=True, rockets=30, prior_requests=2)
+        goal = events[1]["goal"]["center"]
+        selected = dict(goal, z=62.5)
+        events[1]["goal"] = dict(center=selected, radius=.16)
+        events.insert(2, dict(event="nearby", requested=goal, selected=selected))
+        for tick in events[4:]:
+            tick["actual"]["p"] = selected
+        previous = dict(last=events[0]["initial"], requests=2)
+        self.assertEqual(batch.evidence(events, row, self.sites["sites"], previous), set())
+        row["rockets"] = 32
+        self.assertEqual(batch.evidence(events, row, self.sites["sites"], previous), {"WRONG_RESUME"})
+        row["rockets"] = 30
+        events[-1]["actual"]["p"] = goal
+        self.assertEqual(batch.evidence(events, row, self.sites["sites"], previous), {"OFF_TARGET"})
+
+    def test_batch_links_a_nearby_diversion_to_its_departure(self):
+        def write(name, records):
+            path = self.root / "logs/elytraverse" / name / "events.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+
+        case = {**self.trial, **self.sites, "result": "DIVERTED", "paused": True, "run": "second"}
+        _, events = self.landing("DIVERTED", 20)
+        start = dict(events[0], mode="plan")
+        target = dict(events[1], level=1, live=True, rockets=32)
+        handoff = dict(start["initial"], p=dict(x=.5, y=70, z=35.5), grounded=False, count=32)
+        first = [start, target, dict(event="final", actual=handoff),
+                 dict(event="continue", next="second"), dict(event="end", reason="REDIRECTED")]
+        goal = target["goal"]["center"]
+        selected = dict(goal, z=62.5)
+        second = [dict(start, initial=handoff), dict(event="resume", previous="first"),
+                  dict(target, priorRequests=0, goal=dict(center=selected, radius=.16)),
+                  dict(event="nearby", requested=goal, selected=selected, trigger="TARGET_SUPPORT")]
+        for tick in events[3:]:
+            tick.update(stable=tick["tick"], fault=None, positionError=0, physics=None)
+            tick["actual"]["p"] = selected
+            second.append(tick)
+        second[4]["command"] = dict(actions=["IGNITE"])
+        second.extend([dict(event="final", actual=second[-1]["actual"]), dict(event="end", reason="DIVERTED")])
+        write("second", second)
+        self.assertEqual(batch.analyze(self.root, case)["outcome"], "MISSING")
+        write("first", first)
+        self.assertEqual(batch.analyze(self.root, case)["outcome"], "DIVERTED")
+        second[0]["initial"] = dict(handoff, p=goal)
+        write("second", second)
+        self.assertIn("WRONG_RESUME", batch.analyze(self.root, case)["flags"])
+
+    def test_nearby_summary_distinguishes_the_two_distances(self):
+        selected = dict(self.goal, z=62)
+        report = dict(mode="plan", origin=self.ground, reason="DIVERTED", last=dict(position=selected),
+                      target=dict(event="target", goal=dict(center=selected, radius=.16), level=1, rockets=30),
+                      nearby=dict(event="nearby", trigger="TARGET_SUPPORT", requested=self.goal, selected=selected),
+                      equip=dict(event="equip", equipped=True), restoreChest=dict(event="restoreChest", restored=True))
+        path = self.root / "summary.json"
+        path.write_text(json.dumps(report), encoding="utf-8")
+        row = summarize(path)
+        self.assertTrue(row["nearby"] and row["equipped_wings"] and row["restored_chest"])
+        self.assertEqual((row["distance"], row["final_distance"], row["diversion_distance"]), (64, 2, 0))
+
     def test_motion_reversals_follow_displacement_and_impulse_timing(self):
         row, records = self.landing("INTERRUPTED", 6)
         # The first flip changes look only. Thrust on the next tick changes

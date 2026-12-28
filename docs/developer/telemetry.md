@@ -59,12 +59,16 @@
 | `observed.txt` | 确认后增量保存的逐拍地形观测，包含新可见的格子和变化 |
 | `arrival.flight` | 到达后直接步行（`ARRIVED`）的实际操纵记录。滚动任务用 `CruiseAudit` 核对至交还移动时，可能仍显示 `RUNNING` |
 | `partial.flight` | 改道时原航段的执行前缀，或滚动试飞有操纵记录但未成功时的执行前缀 |
-| `diversion.flight`、`diversion-observed.txt` | 备降操作和增量观测，局部 Tick 从 0 重新计数。原目标航段另存为 `partial.flight`。备降中断也保留已执行部分 |
+| `diversion.flight` | 备降操作。附近改道仍可使用烟花，原航段在上一份日志中。无动力紧急备降使用独立的 `diversion-observed.txt`，原航段另存为同目录的 `partial.flight` |
 | `input.task` | 静态模式。快照采集完毕后生成。含保守化的地形、站立初态、目标与资源限制，烟花等级另见 `target.level` |
 | `preview.flight` | 静态模式。得到策略后生成，供离线检查预览分支 |
 | `selected.flight` | 成功后保存本次选择的操纵与推断推力时序，可在模型中重放。原始实测以 `events.jsonl` 为准 |
 
 滚动模式的 `plan` 记录预检、起飞时的目标可见性和估算。`decision` 记录逐拍同步决策代价、查询格数和剩余水平距离，`visibility` 记录目标可见性变化。静态模式的 `scan` 和 `plan` 分别记录主线程分片采集和后台求解。时间不含日志写入等全部开销。每个 `tick` 保留 `before`、`command`、`actual`、`forecast`、位置误差、稳定计数和异常。位置为脚底坐标，速度单位为格/Tick，朝向单位为度。单独的 `contact` 记录接地速度估算，`invalidation` 记录失效位置或区块。
+
+`equip` 与 `restoreChest` 分别记录起飞前自动穿戴和着地后尝试换回的结果。汇总列为 `equipped_wings` 与 `restored_chest`，空白表示没有对应记录。只代表客户端观察到的结果。
+
+`nearby` 记录原目标 `requested`、替代点 `selected` 和触发原因。若在飞行中改选，会沿用改道分段。此时 `final_distance` 仍相对原目标，`diversion_distance` 相对备降点，两者均为水平距离。若随后又发生紧急备降，后者取最后选定的备降点。
 
 `wingSwap` 记录备用槽、换翼前后耐久和交换结果。`reserve` 记录剩余时间和原目标滑翔复核，`coast` 记录故障后的过渡动作检查。`start.allowDiversion` 记录是否允许备降，`diversion` 记录触发原因、候选数、尝试次数、耗时和备降点。切换时同一个全局 Tick 可以有两条决策，先拒绝原航段，随后验证备降首拍。汇总表中的 `final_distance` 始终相对原目标，`diversion_distance` 相对备降点。复核备降时使用 `CruiseAudit` 加 `diversion.flight`，无动力段的等级参数可填 1。请使用与记录相同版本的模组复核决策。
 
