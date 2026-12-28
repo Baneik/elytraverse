@@ -1,0 +1,24 @@
+# Local Gradle state, test worlds and generated artifacts
+.gradle/
+build/
+out/
+run/
+runs/
+logs/
+*.class
+*.hprof
+*.jfr
+*.log
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.keystore
+*.pem
+*.key
+local.properties
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

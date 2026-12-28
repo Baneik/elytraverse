@@ -1,0 +1,101 @@
+package elytraverse.core;
+
+/** Free movement in blocks per tick. Terrain clips the displacement before the next tick. */
+public final class Physics {
+    private Physics() {}
+
+    static final double MIN_SPEED = 0.003, GLIDE_DRAG = 0.99f, STEERING = 0.1;
+
+    // Sight uses quantized float trigonometry. The index calculation is double
+    // precision, including the quarter-turn offset before truncation for cosine.
+    private static final float[] SINE = new float[65536];
+    private static final double INDEX = SINE.length / (2 * Math.PI);
+    static final double ANGLE_STEP = 1 / INDEX;
+    private static final float RADIANS = (float) (Math.PI / 180);
+
+    static {
+        for (int i = 0; i < SINE.length; i++) {
+            SINE[i] = (float) StrictMath.sin(i * 2 * Math.PI / SINE.length);
+        }
+    }
+
+    private static float sin(float angle) {
+        return SINE[(int) (angle * INDEX) & 0xffff];
+    }
+
+    private static float cos(float angle) {
+        return SINE[(int) (angle * INDEX + SINE.length / 4) & 0xffff];
+    }
+
+    public record Look(double yaw, double pitch) {
+        public Look {
+            if (!Float.isFinite((float) yaw) || !Double.isFinite(pitch) || Math.abs(pitch) > 90) {
+                throw new IllegalArgumentException("expected finite yaw and pitch in [-90,90]");
+            }
+        }
+    }
+
+    public record Step(Vec move, Vec velocity) {}
+
+    static Vec trim(Vec v) {
+        // Players use the length of the horizontal velocity for both components.
+        double y = Math.abs(v.y()) < MIN_SPEED ? 0 : v.y();
+        return v.x() * v.x() + v.z() * v.z() < MIN_SPEED * MIN_SPEED ? new Vec(0, y, 0) : v.withY(y);
+    }
+
+    public static Step travel(Vec velocity, boolean grounded, boolean jump) {
+        Vec v = trim(velocity);
+        Vec move = jump ? v.withY(0.42f) : grounded ? v.withY(0) : v;
+        double drag = grounded ? 0.91f * 0.6f : 0.91f;
+        double vertical = grounded && !jump ? 0 : (move.y() - 0.08) * 0.98f;
+        return new Step(move, new Vec(move.x() * drag, vertical, move.z() * drag));
+    }
+
+    // These coefficients depend only on the commanded look, never on momentum or thrust.
+    record Attitude(Vec sight, Vec heading, double lift) {}
+
+    static Attitude prepare(Look look) {
+        float yaw = -(float) look.yaw() * RADIANS;
+        float pitch = (float) look.pitch() * RADIANS;
+        float flat = cos(pitch);
+        Vec sight = new Vec(sin(yaw) * flat, -sin(pitch), cos(yaw) * flat);
+        double length = sight.horizontal();
+        Vec heading = length == 0 ? null : sight.withY(0).scale(1 / length);
+        // Lift uses the continuous cosine even though steering uses the sight vector.
+        double level = StrictMath.cos(pitch);
+        return new Attitude(sight, heading, level * level);
+    }
+
+    public static Step glide(Vec velocity, Look look, boolean thrust) {
+        return glide(velocity, prepare(look), thrust);
+    }
+
+    static Step glide(Vec velocity, Attitude attitude, boolean thrust) {
+        Vec v = trim(velocity);
+        double fall = v.y() - 0.08 * (1 - 0.75 * attitude.lift);
+        Vec horizontal = v.withY(0);
+        if (attitude.heading != null) {
+            double speed = v.horizontal();
+            double dive = Math.max(-fall, 0) * 0.1 * attitude.lift;
+            double climb = Math.max(attitude.sight.y(), 0) * 0.04 * speed;
+            fall += dive + 3.2 * climb;
+            horizontal = horizontal.add(attitude.heading.scale(dive - climb));
+            horizontal = horizontal.scale(1 - STEERING).add(attitude.heading.scale(STEERING * speed));
+        }
+        Vec move = horizontal.scale(GLIDE_DRAG).withY(fall * 0.98f);
+        if (!thrust) return new Step(move, move);
+
+        // The attached rocket changes momentum after this tick's displacement.
+        return new Step(move, move.scale(0.5).add(attitude.sight.scale(0.85)));
+    }
+
+    /** Flat ordinary ground. Tick 0 is the first contact, before any pose delay. */
+    public static Step slide(Vec velocity, Look look, int ticksAfterTouch, int glideTicks) {
+        int upright = ticksAfterTouch - glideTicks;
+        if (upright <= 0) {
+            return glide(velocity, look, false);
+        }
+        // The first upright movement clears the client ground flag for one tick.
+        return travel(velocity.withY(0), upright != 2, false);
+    }
+}

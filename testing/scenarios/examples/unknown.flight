@@ -1,0 +1,9 @@
+flight 1
+known -3 -2 -3 3 8 8
+fill 0 SOLID:pad 0 0 5 0 0 7
+fill 0 UNKNOWN 0 2 2
+start GLIDE 0.5 2 0.5 0 0 3 0 0
+gear 100 0 0
+target pad 0.5 1 6 1 0
+limits 40 0 0.35 0.2
+control 40 0 0

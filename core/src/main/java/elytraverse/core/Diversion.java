@@ -1,0 +1,156 @@
+package elytraverse.core;
+
+import static elytraverse.core.Scenario.*;
+import static elytraverse.core.Terrain.*;
+
+import static java.lang.Math.*;
+
+import java.util.*;
+import java.util.function.Function;
+
+/** A single, fully checked unpowered alternative from a trusted glide state. */
+public final class Diversion {
+    private static final int BUDGET = 64000;
+    private static final Block PAD = new Block(Shape.SOLID, "alternate");
+
+    public record Site(Cell support, int openSides) {
+        private Vec center() {
+            return new Vec(support.x() + .5, support.y() + 1, support.z() + .5);
+        }
+
+        public Block label(Cell cell, Block block) {
+            return cell.equals(support) && block.shape() == Shape.SOLID ? PAD : block;
+        }
+    }
+
+    public record Route(Site site, Scenario task, List<Control> path) {}
+
+    public record Search(String status, int work, int candidates, int tried, Route route) {}
+
+    static boolean recordedAlternate(Scenario task) {
+        return task.limits().rockets() == 0 && PAD.surface().equals(task.target().surface());
+    }
+
+    static int remaining(Scenario task, Replay.Frame frame, int durability) {
+        return min(task.limits().ticks() - frame.tick(), (durability - 3) * 20);
+    }
+
+    private static Site column(Terrain map, int x, int y, int z, int floor) {
+        for (; y >= floor; y--) {
+            var shape = map.at(x, y, z).shape();
+            if (shape == Shape.AIR) continue;
+            if (shape != Shape.SOLID
+                    || map.at(x, y + 1, z).shape() != Shape.AIR
+                    || map.at(x, y + 2, z).shape() != Shape.AIR) return null;
+            int open = 0;
+            // Count clear drops beside the pad. Unknown space never earns isolation credit.
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    boolean clear = true;
+                    for (int dy = -1; dy <= 1; dy++) {
+                        var neighbor = map.at(x + dx, y + dy, z + dz).shape();
+                        if (neighbor == Shape.DANGER || neighbor == Shape.UNKNOWN) return null;
+                        if (neighbor != Shape.AIR) clear = false;
+                    }
+                    if (clear) open++;
+                }
+            }
+            return new Site(new Cell(x, y, z), open);
+        }
+        return null;
+    }
+
+    private static List<Site> sites(Scenario original, Start start, Terrain map) {
+        var p = start.position();
+        var brake = p.add(start.velocity().withY(0).scale(Cruise.BRAKING_TICKS));
+        int top = (int) floor(p.y()) - 1;
+        var sites = new ArrayList<Site>();
+        // Expand only across empty rings. Keep the number of columns per
+        // ring constant, including when most of the view is unavailable.
+        for (int radius = 8; radius <= 64 && sites.isEmpty(); radius *= 2) {
+            for (int i = -2; i <= 2; i++) {
+                for (int j = -2; j <= 2; j++) {
+                    if (radius > 8 && max(abs(i), abs(j)) != 2) continue;
+                    var site =
+                            column(
+                                    map,
+                                    (int) floor(brake.x()) + i * radius / 2,
+                                    top,
+                                    (int) floor(brake.z()) + j * radius / 2,
+                                    max(top - 1024, original.known().min().y()));
+                    if (site != null && site.center().y() < p.y()) sites.add(site);
+                }
+            }
+        }
+        sites.sort(
+                Comparator.comparingInt((Site s) -> s.support.y() + s.openSides)
+                        .reversed()
+                        .thenComparingDouble(s -> s.center().add(brake.scale(-1)).horizontal()));
+        return sites;
+    }
+
+    public static Search find(
+            Scenario original,
+            Replay.Frame frame,
+            int holdUntil,
+            Start actual,
+            int durability,
+            Function<Cell, Block> read) {
+        if (frame.mode() != Mode.GLIDE
+                || actual.mode() != Mode.GLIDE
+                || frame.pending()
+                || frame.awaitingThrust()
+                || frame.boostLeft() > 0
+                || frame.tick() < holdUntil) return new Search("NOT_COASTING", 0, 0, 0, null);
+        int ticks = remaining(original, frame, durability);
+        if (ticks < original.glideTicks() + 22) return new Search("NO_RESERVE", 0, 0, 0, null);
+        var sites = sites(original, actual, new Terrain(original.known(), read));
+        if (sites.isEmpty()) return new Search("NO_SITE", 0, 0, 0, null);
+        int work = 0, tried = 0;
+        for (var site : sites) {
+            tried++;
+            // Keep the entire 0.6-wide footprint on the chosen block, with margin.
+            var goal = new Target(PAD.surface(), site.center(), .16, 0);
+            var proof = verify(original, actual, goal, ticks, durability,
+                    c -> site.label(c, read.apply(c)), BUDGET - work);
+            work += proof.work;
+            if (work > BUDGET) return new Search("BUDGET", work, sites.size(), tried, null);
+            if (proof.path != null)
+                return new Search("VERIFIED", work, sites.size(), tried,
+                        new Route(site, proof.task, proof.path));
+        }
+        return new Search("NO_ROUTE", work, sites.size(), tried, null);
+    }
+
+    record Proof(Scenario task, int work, List<Control> path) {}
+
+    static Proof destination(Scenario original, Replay.Frame frame, Start actual, int durability,
+            Function<Cell, Block> read) {
+        return verify(original, actual, original.target(), remaining(original, frame, durability),
+                durability, read, BUDGET);
+    }
+
+    private static Proof verify(Scenario original, Start start, Target goal, int ticks,
+            int durability, Function<Cell, Block> read, int budget) {
+        var limits = original.limits();
+        var task = new Scenario(original.known(), start, new Gear(durability, 0, 0), goal,
+                new Limits(ticks, 0, limits.horizontal(), limits.descent()), original.glideTicks(),
+                List.of(), Map.of(0, List.of()), Set.of(), Map.of(), Set.of());
+        var pilot = new Cruise(task, new Terrain(task.known(), read), 1);
+        var path = new ArrayList<Control>();
+        int work = 0;
+        while (pilot.frame().result() == Replay.Result.RUNNING) {
+            var d = pilot.decide(false, true);
+            work += d.work();
+            if (work > budget || d.command() == null) break;
+            if (!d.command().actions().isEmpty())
+                throw new IllegalStateException("powered alternative");
+            path.add(d.command());
+            // Without thrust there is exactly one successor.
+            pilot.observe(Vec.ZERO);
+        }
+        return new Proof(task, work,
+                pilot.frame().result() == Replay.Result.SUCCESS ? List.copyOf(path) : null);
+    }
+}

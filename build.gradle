@@ -1,0 +1,19 @@
+plugins {
+    id 'base'
+}
+
+subprojects {
+    group = 'elytraverse'
+    version = rootProject.version
+
+    plugins.withId('java') {
+        java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+        tasks.withType(JavaCompile).configureEach {
+            options.encoding = 'UTF-8'
+        }
+        tasks.named('jar') {
+            from rootProject.file('LICENSE')
+            manifest.attributes('Implementation-Version': project.version, 'License': 'GPL-3.0-only')
+        }
+    }
+}

@@ -1,0 +1,1854 @@
+package elytraverse.core;
+
+import static elytraverse.core.Corridor.Tracking.*;
+import static elytraverse.core.GlidePath.*;
+import static elytraverse.core.Scenario.*;
+import static elytraverse.core.Scenario.Action.*;
+
+import static java.lang.Math.*;
+
+import java.util.*;
+
+/** Receding horizon guidance. Only the first checked action survives a decision. */
+public final class Cruise {
+    private Scenario task;
+    private final Terrain map;
+    private final String levels;
+    private final Integer cycleFloor;
+    private final Endurance endurance;
+    private final double startDistance;
+    private Next current;
+    private Replay.Frame frame;
+    private int ignitionHoldUntil;
+    private int lateTicks;
+    private static final int MAX_ONSET_DELAY = 10;
+    private Relief ridge = Relief.CLEAR;
+    private double ceiling = Double.POSITIVE_INFINITY;
+    private Launch.Exit exit;
+    private Corridor corridor;
+    private boolean extending, ascending;
+    private int nextExtension;
+    private Estimate trialEstimate;
+    private boolean trial, smooth, correcting;
+    private boolean anticipate, release;
+    private static final double POWER_LEAD = 2;
+    private static final double GLIDE_LEAD = 3;
+    private static final double TURN_COST = 12;
+    private static final double STEER = 20;
+    private static final int TRIAL_TICKS = 330;
+    private static final int TRIAL_LIMIT = 90_000;
+    private static final int FORECAST_LIMIT = 24_000;
+    private int forecastWork, checkedBurn = -1, nextForecast;
+    private boolean predicting, contactAhead, brakeEarly, seekAlternate;
+
+    // During a static trial consecutive forecasts overlap. Each replay state
+    // can have one nominal and one alternative impulse for the same command.
+    // Keep only that transition, dropping it on a different command.
+    private static final class Next {
+        final Replay world;
+        final Replay.Frame frame;
+        final Vec lead;
+        Control command;
+        Next usual, branch;
+
+        Next(Replay world, Replay.Frame frame, Vec lead) {
+            this.world = world;
+            this.frame = frame;
+            this.lead = lead;
+        }
+    }
+
+    private int reused;
+    private Next nominal, alternative;
+    private int steps;
+    private Replay.Frame fault;
+    private boolean seen, deferred, extended, turnRoom, wideTurn;
+    private Proximity proximity;
+    private Vec lastExtension;
+    private List<Control> arrival = List.of();
+    private int arrivalTick;
+    private int nextApproach, nextCurve;
+    private static final int BURN_SPREAD = 11;
+    private static final int HORIZON = 18;
+    private static final int FINAL_BUDGET = 1600;
+    private static final double LEVEL_SINK = .14;
+    private static final double DESCENT_RESERVE = 10;
+    static final double CEILING_MARGIN = 14;
+    private static final double CRUISE_DISTANCE = 45;
+    private static final double BOOST_DEFICIT = 22;
+    private static final double BOOST_SPEED = .9;
+    private static final int SEARCH_LIMIT = 1800;
+    private static final int CLEARANCE_LIMIT = SEARCH_LIMIT / 10;
+    private static final int CLEARANCE_TICKS = 8;
+    private static final double MARGIN = .25;
+    private static final double MANEUVER_PITCH = 55;
+    private static final int PITCH_TRIALS = 4;
+    private static final int GLIDE_PITCH_TRIALS = 6;
+    private static final int RECOVERY_PITCH_TRIALS = 3;
+    private static final double APPROACH_RADIUS = 12;
+    private static final double ARC_STEER = toRadians(42);
+
+    // In eighth-turns. Try level flight before a vertical maneuver, and full
+    // reversal before the two oblique retreats can consume the remaining budget.
+    private static final int[] CLIMB_TURNS = {0, 1, -1, 2, -2, 3, -3, 4};
+    private static final int[] LEVEL_TURNS = {1, -1, 2, -2, 4, 3, -3};
+    private static final int LEVEL = CLIMB_TURNS.length + 1;
+    private static final int VERTICAL = LEVEL + 1;
+    private static final int BRAKE = VERTICAL + 1;
+    private static final int GLIDE_BRAKE = BRAKE + 1 + LEVEL_TURNS.length;
+    private static final int DIRECTIONS = GLIDE_BRAKE + 1;
+    private static final int REFINE = -1;
+    private static final int RECOVER = -2;
+    private static final int ENDURANCE = -3;
+    private static final int HOLD = -4;
+    private static final int EXIT = -5;
+    // Four short deviations relative to the moving corridor bearing.
+    private static final int ADJUST = -6;
+    private static final int ADJUSTMENTS = 4;
+    private static final int VERTICAL_LEAD = 4;
+    static final double BRAKING_TICKS = 4.1;
+
+    /** A failing check or the first rejected branch, never a claim about all possible paths. */
+    public record Evidence(String cause, int tick, Terrain.Cell cell, int attempts) {}
+
+    public record Decision(
+            String status,
+            Control command,
+            List<Replay.Frame> preview,
+            int work,
+            boolean targetKnown,
+            boolean ignitionDeferred,
+            Evidence evidence) {}
+
+    public Cruise(Scenario task, Terrain terrain, int level) {
+        this(task, terrain, Integer.toString(level), 1, null);
+    }
+
+    /** One digit per authorized ignition, in consumption order. */
+    public Cruise(Scenario task, Terrain terrain, String levels) {
+        this(task, terrain, levels, null);
+    }
+
+    Cruise(Scenario task, Terrain terrain, String levels, Integer floor) {
+        this(task, terrain, levels, min(task.gear().rockets(), task.limits().rockets()), floor);
+    }
+
+    private Cruise(Scenario task, Terrain terrain, String levels, int count, Integer floor) {
+        task.requireStaticTask();
+        if (levels.length() != count) throw new IllegalArgumentException("rocket count");
+        for (int i = 0; i < count; i++)
+            if (levels.charAt(i) < '1' || levels.charAt(i) > '3')
+                throw new IllegalArgumentException("rocket level");
+        // A zero-stock ground preview still checks the usual unpowered horizon.
+        this.levels = levels.isEmpty() ? "1" : levels;
+        this.task = task;
+        cycleFloor = floor;
+        endurance = floor == null ? null : new Endurance(task, floor);
+        startDistance = task.target().distance(task.start().position());
+        map = terrain;
+        var world = new Replay(task, map);
+        frame = world.initial();
+        current = new Next(world, frame, null);
+    }
+
+    // Continue from the observed, unpowered state. Neither replay caches nor
+    // progress along the guide may leak back from a hypothetical future.
+    private Cruise(Cruise source, Terrain view) {
+        task = source.task;
+        levels = source.levels;
+        map = view;
+        cycleFloor = null;
+        endurance = null;
+        startDistance = source.startDistance;
+        frame = source.frame;
+        current = new Next(source.current.world.fork(view), frame, null);
+        if (source.corridor != null) corridor = source.corridor.copy();
+        extending = source.extending;
+        nextExtension = source.nextExtension;
+        lastExtension = source.lastExtension;
+        nextApproach = source.nextApproach;
+        nextCurve = source.nextCurve;
+        ridge = source.ridge;
+        ceiling = source.ceiling;
+        smooth = source.smooth;
+        anticipate = source.anticipate;
+        correcting = source.correcting;
+        ascending = source.ascending;
+        brakeEarly = source.brakeEarly;
+        predicting = true;
+    }
+
+    Endurance.Phase phase() {
+        return endurance == null ? null : endurance.phase();
+    }
+
+    // Before ignition requested is the next index. After the request, both
+    // possible onset ticks belong to the previous index, even on a fork.
+    private int minimumBurn(int index) {
+        int level = levels.charAt(levels.length() == 1 ? 0 : index) - '0';
+        return 10 * (level + 1);
+    }
+
+    public Target target() {
+        return task.target();
+    }
+
+    public Replay.Frame frame() {
+        return frame;
+    }
+
+    public int ignitionHoldUntil() {
+        return ignitionHoldUntil;
+    }
+
+    int lateTicks() {
+        return lateTicks;
+    }
+
+    Double ridgeY() {
+        return Double.isFinite(ridge.height()) ? ridge.height() : null;
+    }
+
+    Double ceilingY() {
+        return Double.isFinite(ceiling) ? ceiling : null;
+    }
+
+    Double climbY() {
+        return Double.isFinite(ridge.climbY()) ? ridge.climbY() : null;
+    }
+
+    Vec via() {
+        return ridge.via();
+    }
+
+    private boolean following(Vec p, double distance) {
+        // The player can be directly underneath the pad, with a whole
+        // detour still ahead before the landing column can be entered.
+        return corridor != null && (distance > 9 || ascending && p.y() < task.target().center().y())
+                && corridor.active(p);
+    }
+
+    Vec corridorAim() {
+        return following(frame.position(), task.target().distance(frame.position()))
+                ? corridor.aim(frame.position(), frame.velocity()) : null;
+    }
+
+    boolean hasLandingWithin(int ticks) {
+        return !arrival.isEmpty() && arrivalTick + arrival.size() - frame.tick() <= ticks;
+    }
+
+    public record Estimate(int ticks, int rockets, String status) {
+        public boolean enough() {
+            return status.equals("PREFIX");
+        }
+    }
+
+    // Resource estimate only: integrate the bearing and altitude commands over
+    // unobstructed space at the shortest burn. Never use this map for clearance.
+    public Estimate estimate() {
+        if (frame.tick() != 0) throw new IllegalStateException("estimate before launch");
+        if (trialEstimate != null) return trialEstimate;
+        if (!arrival.isEmpty()) return new Estimate(arrival.size(), 0, "PREFIX");
+        var sky = new Terrain(task.known());
+        // Only grounded starts need a floor. A synthetic floor below a descending
+        // glider would turn the first fraction of a block into a false collision.
+        if (task.start().mode() == Mode.GROUND) {
+            var start = task.start().position();
+            var foot = new Terrain.Cell(
+                    (int) floor(start.x()), (int) floor(start.y()) - 1, (int) floor(start.z()));
+            double fraction = start.y() - floor(start.y());
+            if (fraction == 0) {
+                sky.fill(0, new Terrain.Box(foot, foot), new Terrain.Block(Terrain.Shape.SOLID, ""));
+            } else {
+                var slab = new Terrain.Cell(foot.x(), foot.y() + 1, foot.z());
+                sky.fill(0, new Terrain.Box(slab, slab), new Terrain.Block(Terrain.Shape.PARTIAL, "",
+                        List.of(new Terrain.Part(0, 0, 0, 1, fraction, 1))));
+            }
+        }
+        var sim = new Replay(task, sky);
+        var route = cycleFloor == null ? null : new Endurance(task, cycleFloor);
+        // Charge the outbound leg even when it initially points away from the goal.
+        var launch = exit == null ? null : exit.withBurn(minimumBurn(0));
+        var f = sim.initial();
+        int ignition = -1000;
+        while (f.result() == Replay.Result.RUNNING) {
+            if (task.target().distance(f.position()) < 1
+                    && f.position().y() > task.target().center().y() + 1) {
+                int ticks =
+                        f.tick()
+                                + (int) ceil((f.position().y() - task.target().center().y()) / LEVEL_SINK)
+                                + 24;
+                return new Estimate(
+                        ticks,
+                        f.requested(),
+                        ticks <= task.limits().ticks() ? "PREFIX" : "ESTIMATE_TIME");
+            }
+            if (route != null && !route.prepare(f))
+                return new Estimate(f.tick(), f.requested(), "ENDURANCE_HEIGHT");
+            Control c;
+            if (route != null && route.phase() != Endurance.Phase.APPROACH) {
+                boolean ignite = route.needsRocket(f) && !mayLeaveOwner(f.velocity().scale(Plan.DELAY));
+                if (ignite && !stock(f)) return new Estimate(f.tick(), f.requested(), "ESTIMATE_SPENT");
+                c = route.command(f, ignite);
+            } else if (launch != null && launch.active(f)) c = launch.command(f);
+            else c = guide(f, Power.AUTO, 0, MANEUVER_PITCH, Relief.CLEAR);
+            if (c.actions().contains(IGNITE)) ignition = f.tick() + 1;
+            int age = f.tick() + 1 - ignition;
+            f =
+                    sim.frame(
+                            sim.step(
+                                    c.look(),
+                                    c.actions(),
+                                    age == Plan.ACK,
+                                    age == Plan.DELAY ? minimumBurn(f.requested() - 1) : 0));
+        }
+        String reason =
+                f.result() == Replay.Result.TIME_LIMIT
+                        ? "ESTIMATE_TIME"
+                        : f.available() == 0 ? "ESTIMATE_SPENT" : "ESTIMATE_ROUTE";
+        return new Estimate(f.tick(), f.requested(), reason);
+    }
+
+    // The 26.2 projectile tests its launch box before attaching to the hand.
+    // It starts with +0.05 Y speed and a small random lateral component
+    // (conservatively zero).
+    // Losing overlap enables self-collision, but does not imply a hit.
+    static boolean mayLeaveOwner(Vec displacement) {
+        double side = 1 + .25 / 2 + Terrain.HALF_WIDTH;
+        return abs(displacement.x()) >= side
+                || abs(displacement.z()) >= side
+                || displacement.y() >= 1 + .25 + .05
+                || displacement.y() <= -(1 + Terrain.GLIDING);
+    }
+
+    private enum Power {
+        AUTO,
+        BOOST,
+        COAST
+    }
+
+    private boolean stock(Replay.Frame f) {
+        return remainingRockets(f) > 0;
+    }
+
+    private int remainingRockets(Replay.Frame f) {
+        return min(f.available(), task.limits().rockets() - f.requested());
+    }
+
+    private boolean hasReserve(Replay.Frame f) {
+        // The long-haul approach must work after spending only the climb budget.
+        return endurance == null && stock(f);
+    }
+
+    private boolean canIgnite(Replay.Frame f) {
+        return !f.awaitingThrust()
+                && f.boostLeft() == 0
+                && f.tick() + 1 >= ignitionHoldUntil
+                && hasReserve(f);
+    }
+
+    static double glideHeight(Vec goal, double distance) {
+        return goal.y() + min(64, 14 + .13 * distance);
+    }
+
+    // Early braking can cost a rocket even if a later bypass becomes visible.
+    // Price the climb and remaining glide at roughly one block per thrust tick,
+    // keeping one rocket in reserve. This only gates discretionary preparation.
+    private double earlyLift(Replay.Frame f, Relief profile, double projected, double distance) {
+        double rise = profile.climbY() - projected;
+        if (rise <= 0 || distance <= CRUISE_DISTANCE || !hasReserve(f)) return 0;
+        int remaining = remainingRockets(f);
+        double cost = profile.height() - projected + Relief.SINK * distance;
+        return (remaining - 1) * minimumBurn(f.requested()) >= cost ? rise : 0;
+    }
+
+    private Control guide(Replay.Frame f, Power power, int alternative, double climbPitch,
+            Relief profile) {
+        int correction = ADJUST - alternative;
+        if (correction >= 0) alternative = 0;
+        if (alternative == EXIT) {
+            if (exit.active(f)) return exit.command(f);
+            alternative = 0;
+        }
+        if (alternative == ENDURANCE)
+            return endurance.command(f, f.mode() == Mode.AIR && !mayLeaveOwner(f.velocity().scale(Plan.DELAY)));
+        if (!arrival.isEmpty()) return arrival.get(f.tick() - arrivalTick);
+        var p = f.position();
+        var v = f.velocity();
+        var g = task.target().center();
+        var delta = g.add(p.scale(-1));
+        double d = delta.horizontal(), h = -delta.y(), s = v.horizontal();
+        // Reversing the heading leaves about 0.792 of horizontal momentum
+        // each tick. Aim from the approximate braking endpoint, not the feet.
+        boolean covered = Double.isFinite(ceiling);
+        // Reverse thrust brakes much sooner than coasting. Under a low roof
+        // stopping short can leave too little height to glide to the pad.
+        double lead = covered && !turnRoom && f.boostLeft() > 0 ? 2 : BRAKING_TICKS;
+        double yaw = bearing(delta.add(v.scale(-lead)));
+        // A braking aim can flip across the velocity on each successive impulse.
+        // Bend the velocity toward the goal while there is room to overshoot.
+        // This only changes the preferred command, never the emergency maneuvers.
+        if (alternative == 0 && turnRoom && f.boostLeft() > 0 && d <= APPROACH_RADIUS) {
+            double heading = bearing(v);
+            if (wideTurn) {
+                double turn = IEEEremainder(bearing(delta) - heading, 2 * PI);
+                yaw = heading + clamp(turn, -ARC_STEER, ARC_STEER);
+            } else if (delta.x() * v.x() + delta.z() * v.z() < BRAKING_TICKS * s * s) {
+                yaw = heading + copySign(PI / 2, delta.x() * v.z() - delta.z() * v.x());
+            }
+        }
+        if (f.mode() == Mode.GROUND) return new Control(1, look(yaw, 0), Set.of(JUMP));
+        if (f.mode() == Mode.LANDING) return new Control(1, new Physics.Look(0, -90), Set.of());
+
+        // Aim for enough altitude to coast into the target column, bounded by the
+        // local flight ceiling. Reserve some clearance over the launch terrain.
+        double height = glideHeight(g, d);
+        if (task.start().mode() == Mode.GROUND) {
+            // Spend excess starting height along the route. A fixed launch
+            // reference would call for a late climb even on a long descent.
+            double y = task.start().position().y();
+            double remaining = startDistance > d ? d / startDistance : 1;
+            double base = y - max(0, y - g.y()) * (1 - remaining);
+            height = max(height, base + min(32, d * .24));
+        }
+        height = min(ceiling, min(task.known().max().y() - CEILING_MARGIN, height));
+        boolean deploy = f.mode() == Mode.AIR;
+        boolean busy = f.awaitingThrust() || f.boostLeft() > 0;
+        double projected = p.y() + v.y() * VERTICAL_LEAD;
+        double lift = height - projected;
+        double early = alternative == 0 ? earlyLift(f, profile, projected, d) : 0;
+        // A launch preview must still model the request made when the wings open.
+        // In glide we never assume a future request to make a candidate pass.
+        // Under cover the usual descent reserve may be above the roof. Spend
+        // speed first rather than requesting another burn solely for that deficit.
+        boolean slow = s < BOOST_SPEED && (!covered || h < Relief.SINK * d + 5);
+        boolean boost = d > CRUISE_DISTANCE && (slow || max(lift, early) > BOOST_DEFICIT)
+                || d > 15 && h < min(16, .12 * d + 5) && (!covered || slow);
+        // With thrust each tick retains about half of the previous momentum.
+        // Project the guide from the sum of that drift (1 + 1/2 + ...).
+        // Coasting uses the longer damping interval of the glide controller.
+        double leadTime = busy || deploy ? POWER_LEAD : GLIDE_LEAD;
+        Vec origin = anticipate ? p.add(v.scale(leadTime)) : p;
+        Vec offset = following(p, d) ? corridor.aim(origin, v).add(p.scale(-1)) : null;
+        if (offset != null) {
+            // Gliding turns more slowly than a powered turn. Lead the
+            // position further to damp the lateral velocity on entry.
+            double damping = anticipate ? leadTime : f.boostLeft() > 0 ? 1 : GLIDE_LEAD;
+            yaw = bearing(offset.add(v.scale(-damping)));
+            boost = (d > 15 || ascending && h < 0)
+                    && (s < BOOST_SPEED && offset.y() > -3 || offset.y() - v.y() * 4 > 2.5);
+        }
+        // A full impulse can run past the pad. If the estimated glide outlasts
+        // the remaining distance, test coasting first. Keep the powered retry.
+        if (smooth && boost && canIgnite(f) && d <= minimumBurn(f.requested())
+                && s * Guidance.energy(p, v, g) > LEVEL_SINK * d) boost = false;
+        boolean ignite = canIgnite(f) && (deploy || power == Power.BOOST || power == Power.AUTO && boost);
+        // Estimate separation over the use-to-thrust delay. Client and server
+        // ticks can straddle the spawn, so a single move understates the risk.
+        boolean mustWait = ignite && mayLeaveOwner(v.scale(Plan.DELAY));
+        if (mustWait) {
+            ignite = false;
+            if (f == frame) deferred = true;
+        }
+        double pitch = 0;
+        if (offset != null && alternative == 0) {
+            if (anticipate && (busy || ignite)) {
+                // Steer all three axes from one predicted displacement.
+                // Forcing horizontal thrust on a vertical leg flips the
+                // heading each time the player crosses the guide.
+                var toward = offset.add(v.scale(-POWER_LEAD));
+                pitch = -clamp(toDegrees(atan2(toward.y(), toward.horizontal())) + 2, -90, 90);
+                yaw = bearing(toward);
+            } else if (busy || ignite)
+                pitch = -clamp(toDegrees(atan2(offset.y() - v.y() * 1.2,
+                        max(2, offset.horizontal() - 1.6))) + 2, -65, 65);
+            else pitch = -clamp((offset.y() - v.y() * 6) * 10 + 9, -55, corridor.tracking == COAST ? 5 : 38);
+        } else if (busy || ignite) {
+            pitch = -clamp(lift * 4, 0, covered ? 40 : 60);
+        } else if (covered && alternative == 0 && s > task.limits().horizontal()) {
+            // Without thrust a shallow pull-up offsets sink while speed lasts.
+            pitch = -clamp(lift * 8, 0, 18);
+        } else if (alternative == 0
+                && !deploy
+                && d > CRUISE_DISTANCE
+                && hasReserve(f)
+                // Preserve the original escape on unobserved burnout branches.
+                && (power == Power.AUTO
+                        || frame.mode() == Mode.GLIDE
+                                && canIgnite(frame)
+                                && frame.requested() == f.requested())) {
+            // Use the same projected altitude for both edges. A high start can
+            // put the thrust threshold above the usual descent line. An empty
+            // band would alternate a dive with braking for a rejected ignition.
+            double low = height - BOOST_DEFICIT;
+            double high = max(low, g.y() + DESCENT_RESERVE + .17 * d);
+            pitch = clamp(4 * (projected - clamp(projected, low, high)), -9, 45);
+            // A level glide can maintain excessive horizontal speed indefinitely.
+            // Trade some speed for lift until the low-speed ignition is safe.
+            if (s < BOOST_SPEED && mayLeaveOwner(v.scale(Plan.DELAY))) pitch = -9;
+        } else if (mustWait && alternative == 0) {
+            pitch = -60;
+        } else if (d > 14 && s > 1 && h < 10 + .13 * d) {
+            pitch = -9;
+        } else if (h > 10 + .17 * d && d > 10) {
+            pitch = 45;
+        } else if (d < .16 && s < .025 && h > 18 && Guidance.energy(p, v, g) > DESCENT_RESERVE) {
+            // Reserve height for the excess sink that persists after leveling off.
+            pitch = 90;
+        }
+        // Steer an existing burn toward the distant crest even on a tight
+        // budget. While waiting for safe rocket attachment, trade speed for lift.
+        if (profile != Relief.CLEAR && alternative == 0 && d > CRUISE_DISTANCE) {
+            if (profile.approaching(p, g)) {
+                yaw = bearing(profile.via().add(p.scale(-1)).add(v.scale(-BRAKING_TICKS)));
+            } else {
+                if (busy || ignite) pitch = -clamp(max(lift, profile.height() - projected) * 4, 0, 60);
+                else if (early > 0) pitch = -min(30, 2 * early);
+                else if (pitch > 0) pitch = min(pitch, max(0, 4 * (projected - profile.height())));
+            }
+        }
+        // Join the unpowered descent from the last pull-up at the same slew
+        // as the orbit. This is a proposal inside the replay, never a filter
+        // on issued commands. Escape maneuvers retain full authority.
+        if (endurance != null && alternative == 0 && d > CRUISE_DISTANCE)
+            pitch = Endurance.slew(f.look().pitch(), pitch);
+        if (alternative == RECOVER) {
+            // Lift for one tick, then level under thrust. A missing impulse
+            // is visible only on the following tick, even on the first move.
+            if (f == frame) pitch = -climbPitch;
+            else pitch = f.boostLeft() > 0 ? 0 : -recoveryPitch(v);
+        } else if (alternative == BRAKE) {
+            // Point down to oppose upward momentum. Model a powered dive over
+            // the full horizon. On an unpowered arc, level at the apex.
+            pitch = frame.boostLeft() > 0 || v.y() > 0 ? 90 : 0;
+        } else if (alternative == GLIDE_BRAKE) {
+            // Preserve more height than a vertical dive while shedding the climb.
+            pitch = v.y() > 0 ? MANEUVER_PITCH : 0;
+        } else if (alternative == VERTICAL) {
+            pitch = -90;
+        } else if (alternative >= LEVEL) {
+            pitch = 0;
+            if (alternative != LEVEL) yaw += PI / 4 * LEVEL_TURNS[alternative - BRAKE - 1];
+        } else if (alternative > 0) {
+            pitch = -climbPitch;
+            yaw += PI / 4 * CLIMB_TURNS[alternative - 1];
+        }
+        if (correction >= 0) {
+            double change = correction % 2 == 0 ? -STEER : STEER;
+            if (correction < 2) pitch = clamp(pitch + change, -90, 90);
+            else yaw += toRadians(change);
+        }
+        var aim = look(yaw, pitch);
+        // Apply steering to each simulated command, including burnout branches.
+        // Deployment and the final braking arc retain their own control laws.
+        boolean steering = f.mode() == Mode.GLIDE && !f.awaitingThrust() && d > APPROACH_RADIUS;
+        if (steering && anticipate && !release) {
+            aim = steer(f.look(), aim);
+        } else if (steering && smooth) {
+            var prev = f.look();
+            double turn = IEEEremainder(aim.yaw() - prev.yaw(), 360);
+            aim = new Physics.Look(prev.yaw() + clamp(turn, -STEER, STEER),
+                    prev.pitch() + clamp(pitch - prev.pitch(), -STEER, STEER));
+        }
+        var a =
+                deploy
+                        ? (ignite ? Set.of(DEPLOY, IGNITE) : Set.of(DEPLOY))
+                        : (ignite ? Set.of(IGNITE) : Set.<Action>of());
+        return new Control(1, aim, a);
+    }
+
+    private static final double COS_STEER = cos(toRadians(STEER));
+    private static final double SIN_STEER = sin(toRadians(STEER));
+
+    // Rotate along the shorter great-circle arc. Game trigonometry is
+    // quantized, so use the actual vector lengths for the angular test.
+    static Physics.Look steer(Physics.Look previous, Physics.Look aim) {
+        var a = Physics.prepare(previous).sight();
+        var b = Physics.prepare(aim).sight();
+        double length = hypot(a.horizontal(), a.y());
+        a = a.scale(1 / length);
+        double dot = a.x() * b.x() + a.y() * b.y() + a.z() * b.z();
+        if (dot >= COS_STEER * hypot(b.horizontal(), b.y())) return aim;
+        var tangent = b.add(a.scale(-dot));
+        double norm = hypot(tangent.horizontal(), tangent.y());
+        // Opposite directions admit infinitely many arcs. Choose a stable
+        // perpendicular even if the starting direction is vertical.
+        if (norm < 1e-6) {
+            tangent = a.horizontal() > 1e-6 ? new Vec(-a.z(), 0, a.x()) : new Vec(0, 0, 1);
+            norm = tangent.horizontal();
+        }
+        var u = a.scale(COS_STEER).add(tangent.scale(SIN_STEER / norm));
+        return look(bearing(u), -toDegrees(atan2(u.y(), u.horizontal())));
+    }
+
+    private enum Burn {
+        START,
+        CONTINUE,
+        END
+    }
+
+    private Next advance(Next state, Control c, Burn burn) {
+        steps++;
+        if (!trial && !predicting) return step(state, c, burn);
+        // A pending request can start now or next tick. Once powered, the
+        // alternative is burnout. Each state admits at most one of the two.
+        boolean branch = burn == Burn.END || burn == Burn.START && state.frame.pending();
+        if (c.equals(state.command)) {
+            var saved = branch ? state.branch : state.usual;
+            if (saved != null) {
+                reused++;
+                return saved;
+            }
+        } else {
+            state.command = c;
+            state.usual = state.branch = null;
+        }
+        var next = step(state, c, burn);
+        if (branch) state.branch = next;
+        else state.usual = next;
+        return next;
+    }
+
+    private Next step(Next state, Control c, Burn burn) {
+        var sim = burn == Burn.END ? state.world.coast() : state.world.fork();
+        int ticks = burn == Burn.START ? minimumBurn(state.frame.requested() - 1) + BURN_SPREAD : 0;
+        var result = sim.step(c.look(), c.actions(), state.frame.pending(), ticks);
+        // Track one additional momentum vector per branch. Each impulse
+        // halves its contribution, so only keep it near ignition.
+        Vec lead = null;
+        if (result == Replay.Result.RUNNING && !sim.landed()) {
+            if (state.lead != null) {
+                var probe = Physics.glide(state.lead, c.look(), true);
+                result = sim.checkLateral(state.frame.position(), probe.move());
+                if (state.frame.awaitingThrust() || state.frame.boostLeft() >
+                        minimumBurn(state.frame.requested() - 1) + BURN_SPREAD - CLEARANCE_TICKS)
+                    lead = probe.velocity();
+            } else if (c.actions().contains(IGNITE)) {
+                lead = Physics.glide(state.frame.velocity(), c.look(), true).velocity();
+            }
+        }
+        return new Next(sim, sim.frame(result), lead);
+    }
+
+    private Scenario approachTask(Replay.Frame from) {
+        return remainingTask(from, 0, 256);
+    }
+
+    private Scenario remainingTask(Replay.Frame from, int rockets, int ticks) {
+        var l = task.limits();
+        return new Scenario(
+                task.known(),
+                new Start(Mode.GLIDE, from.position(), from.velocity(), from.look()),
+                new Gear(task.gear().durability(), rockets, 0),
+                task.target(),
+                new Limits(min(ticks, l.ticks() - from.tick()), rockets, l.horizontal(), l.descent()),
+                task.glideTicks(),
+                List.of(),
+                Map.of(),
+                Set.of(),
+                Map.of(),
+                Set.of());
+    }
+
+    // Once near the goal, prefer a verified approach ending at rest. This
+    // avoids depending on how many ticks the server keeps the gliding pose.
+    private void connect(boolean wholeRoute) {
+        var p = frame.position();
+        double h = p.y() - task.target().center().y();
+        double d = task.target().distance(p);
+        // The wider search is optional. Keep the short final connection available every tick.
+        boolean early = d > 1 || h > 5;
+        if (!seen
+                || !arrival.isEmpty()
+                || frame.mode() != Mode.GLIDE
+                || frame.awaitingThrust()
+                || frame.boostLeft() > 0
+                || early && (frame.tick() < nextApproach || d > CRUISE_DISTANCE)
+                || h <= 0) return;
+        // Keep the original covered-target budget for lateral entry. The
+        // moving approach and any fallback share the open-air budget.
+        boolean roof = false;
+        if (early) {
+            var goal = task.target().center();
+            for (int y = (int) floor(goal.y()) + 2; y <= p.y(); y++) {
+                var shape = map.at((int) floor(goal.x()), y, (int) floor(goal.z())).shape();
+                if (shape != Terrain.Shape.AIR && shape != Terrain.Shape.UNKNOWN) {
+                    roof = true;
+                    break;
+                }
+            }
+        }
+        boolean close = !early || h <= 20 && d <= (roof ? APPROACH_RADIUS : 8);
+        boolean curve = early && !roof && frame.tick() >= nextCurve;
+        if (!close && !curve) return;
+        var local = approachTask(frame);
+        int budget = !early ? FINAL_BUDGET : roof ? 5632 : 3072;
+        if (curve) {
+            // A vertical dive tends to 3.92 blocks/tick. Space out failed
+            // fits over excess height, keeping the close approach available.
+            nextCurve = frame.tick() + (wholeRoute ? max(3, (int) ((h - 20) / 4)) : 3);
+            var result =
+                    Reachability.smooth(local, close ? budget - FINAL_BUDGET : budget, map);
+            steps += result.cost();
+            if (result.path() != null) {
+                arrival = Plan.expand(result.path());
+                arrivalTick = frame.tick();
+                return;
+            }
+        }
+        if (!close) return;
+        if (early) nextApproach = frame.tick() + 3;
+        var r = Reachability.close(local, budget - steps, map, early);
+        steps += r.cost();
+        if (r.path() != null) {
+            arrival = Plan.expand(r.path());
+            arrivalTick = frame.tick();
+        }
+    }
+
+    private enum Proximity {
+        CLEAR,
+        ABOVE,
+        OTHER
+    }
+
+    // Check once per decision. A wider turn can strand a glider against a
+    // wall after burnout. Prefer it only if a two-block turn around the goal
+    // has room at the estimated level-glide height one horizon later.
+    private boolean hasTurnRoom(Vec goal, int radius) {
+        var p = frame.position();
+        double y = p.y() - HORIZON * LEVEL_SINK;
+        return frame.boostLeft() > 0
+                && task.target().distance(p) <= APPROACH_RADIUS
+                && y > goal.y()
+                && nearObstacle(
+                                new Vec(goal.x() - radius, y, goal.z() - radius),
+                                new Vec(goal.x() + radius, y, goal.z() + radius))
+                        == Proximity.CLEAR;
+    }
+
+    // The expanded box contains both the segment and all axis-ordered substeps.
+    // Its corners may overestimate proximity. Only the exact replay can reject a move.
+    private Proximity nearObstacle(Vec a, Vec b) {
+        double width = Terrain.HALF_WIDTH + MARGIN;
+        int x0 = (int) floor(min(a.x(), b.x()) - width);
+        int z0 = (int) floor(min(a.z(), b.z()) - width);
+        int y0 = (int) floor(min(a.y(), b.y()) - MARGIN);
+        double x1 = max(a.x(), b.x()) + width;
+        double z1 = max(a.z(), b.z()) + width;
+        double y1 = max(a.y(), b.y()) + Terrain.GLIDING + MARGIN;
+        for (int x = x0; x < x1; x++)
+            for (int z = z0; z < z1; z++)
+                for (int y = y0; y < y1; y++)
+                    if (map.at(x, y, z).shape() != Terrain.Shape.AIR)
+                        return y >= max(a.y(), b.y()) + Terrain.GLIDING
+                                ? Proximity.ABOVE
+                                : Proximity.OTHER;
+        return Proximity.CLEAR;
+    }
+
+    // The same command must work with the first impulse either on the
+    // acknowledgement tick or one tick later. Each resulting branch counts
+    // down its own remaining burn, independently of the request timestamp.
+    private boolean check(
+            Next state,
+            int horizon,
+            int alt,
+            int duration,
+            double climbPitch,
+            Control first,
+            List<Replay.Frame> preview) {
+        // After an observed delay restart the full powered horizon from the
+        // actual coasting state. Never assume part of the burn has elapsed.
+        if (lateTicks > 0 && state == current)
+            horizon = max(horizon, minimumBurn(frame.requested() - 1) + BURN_SPREAD + CLEARANCE_TICKS);
+        // A short correction rejoins the guide. A truncated vertical escape
+        // must level off or guidance may climb into the same obstruction.
+        int follow = duration < HORIZON && alt > ADJUST ? LEVEL : 0;
+        for (int i = state.frame.tick() - frame.tick(); i < horizon; i++) {
+            var f = state.frame;
+            if (f.result() == Replay.Result.SUCCESS) return true;
+            // Expiry is only observed after the move. Both branches must still share
+            // this command, then the coasting branch can turn back toward the goal.
+            boolean maneuver = i < duration || extended && f.boostLeft() > 0;
+            var c = i == 0 || alt == HOLD ? first
+                    : guide(f, Power.COAST, maneuver ? alt : follow, climbPitch, ridge);
+            if (alt == EXIT && c.actions().contains(IGNITE)
+                    && (!canIgnite(f) || mayLeaveOwner(f.velocity().scale(Plan.DELAY)))) {
+                fault = f;
+                return false;
+            }
+            boolean earlyStart = f.pending() && f.awaitingThrust();
+            boolean canExpire = f.boostLeft() > 0 && f.boostLeft() <= BURN_SPREAD;
+            if (earlyStart || canExpire) {
+                var branch = advance(state, c, earlyStart ? Burn.START : Burn.END);
+                if (i == 0) alternative = branch;
+                if (!valid(branch.frame, alt)
+                        || !check(branch, horizon, alt, duration, climbPitch, first, null))
+                    return false;
+            } else if (i == 0 && f.boostLeft() > 0) {
+                // A missing impulse changes only end velocity. Keep this one-step
+                // observation hypothesis even before normal expiry. Any follow-up
+                // will need its own full clearance check on the next tick.
+                alternative = advance(state, c, Burn.END);
+            }
+            boolean due = f.awaitingThrust() && !f.pending();
+            state = advance(state, c, due ? Burn.START : Burn.CONTINUE);
+            if (i == 0) nominal = state;
+            if (!valid(state.frame, alt)) return false;
+            if (proximity == Proximity.CLEAR
+                    && i < CLEARANCE_TICKS
+                    && frame.mode() == Mode.GLIDE
+                    && arrival.isEmpty()
+                    && !first.actions().contains(IGNITE)
+                    && task.target().distance(f.position()) > APPROACH_RADIUS)
+                proximity = nearObstacle(f.position(), state.frame.position());
+            if (preview != null) preview.add(state.frame);
+        }
+        return true;
+    }
+
+    private boolean valid(Replay.Frame f, int alt) {
+        if (f.result() == Replay.Result.RUNNING && f.impact() != null
+                && f.impact().horizontal() >= Physics.MIN_SPEED) {
+            contactAhead = true;
+            if (brakeEarly) {
+                fault = f;
+                return false;
+            }
+        }
+        if ((f.result() == Replay.Result.RUNNING || f.result() == Replay.Result.SUCCESS)
+                && (alt != HOLD || f.mode() == Mode.GLIDE)
+                && (alt != EXIT || f.mode() != Mode.LANDING)) return true;
+        fault = f;
+        return false;
+    }
+
+    private Decision failed(String reason, Evidence evidence) {
+        nominal = alternative = null;
+        return new Decision(reason, null, List.of(), steps, seen, false, evidence);
+    }
+
+    private Decision rejected(String reason, Replay.Frame sample, int attempts) {
+        return failed(
+                reason,
+                new Evidence(sample.result().name(), sample.tick(), sample.cell(), attempts));
+    }
+
+    private Decision targetFailure(String reason, Terrain.Block block, int x, int y, int z) {
+        return failed(
+                reason,
+                new Evidence(block.shape().name(), frame.tick(), new Terrain.Cell(x, y, z), 0));
+    }
+
+    boolean awaitingCoast() {
+        return frame.awaitingThrust() || frame.boostLeft() > 0 || frame.tick() < ignitionHoldUntil;
+    }
+
+    // After losing a goal, bridge only the outstanding rocket window. A
+    // landing proof must start from the actual unpowered successor, not a
+    // guessed burnout. Never authorize another rocket or a touchdown here.
+    Decision waitForCoast() {
+        if (thrustTimedOut()) return failed("THRUST_TIMEOUT", null);
+        if (!awaitingCoast() || frame.mode() != Mode.GLIDE || frame.result() != Replay.Result.RUNNING)
+            throw new IllegalStateException("no outstanding impulse");
+        int left = frame.awaitingThrust()
+                ? Plan.DELAY + minimumBurn(frame.requested() - 1) + BURN_SPREAD
+                : max(frame.boostLeft(), ignitionHoldUntil - frame.tick());
+        int horizon = max(HORIZON, left + CLEARANCE_TICKS);
+        double heading = frame.velocity().horizontal() < Physics.MIN_SPEED
+                ? -toRadians(frame.look().yaw()) : bearing(frame.velocity());
+        steps = 0;
+        extended = false;
+        arrival = List.of();
+        for (int turn : CLIMB_TURNS) {
+            for (int pitch : new int[] {0, -25, 25}) {
+                nominal = alternative = null;
+                var c = new Control(1, look(heading + turn * PI / 4, pitch), Set.of());
+                if (check(current, horizon, HOLD, horizon, 0, c, null))
+                    return new Decision("COAST_WAIT", c, List.of(), steps, seen, false, null);
+                if (steps >= SEARCH_LIMIT) return failed("COAST_BLOCKED", null);
+            }
+        }
+        return failed("COAST_BLOCKED", null);
+    }
+
+    // Avoid spending successive rockets on the same blocked passage. Only the
+    // extra search depends on progress since the last executed extension.
+    private boolean progressed() {
+        var p = frame.position();
+        return lastExtension == null
+                || p.y() >= lastExtension.y() + 1
+                || task.target().distance(p) <= task.target().distance(lastExtension) - 1;
+    }
+
+    private boolean hitCeiling() {
+        return fault.result() == Replay.Result.BLOCKED
+                && fault.velocity().y() > 0
+                && abs(fault.position().y() + Terrain.GLIDING - fault.cell().y()) < 1e-6;
+    }
+
+    // With u = sin(climb), the vertical increment before dive recovery and
+    // drag is -.02 - .06*u*u + .128*horizontalSpeed*u. Use its peak to
+    // concentrate unpowered trials. Thrust adds .85*u to the next velocity.
+    private double climbRange() {
+        double upper = sin(toRadians(MANEUVER_PITCH));
+        if (frame.boostLeft() > 0 || frame.awaitingThrust()) return upper;
+        return min(upper, (.128 / .12) * frame.velocity().horizontal());
+    }
+
+    // Cancel the first-order vertical drift with lift. The exact replay still
+    // checks the quadratic lift loss, dive recovery and quantized steering.
+    private static double recoveryPitch(Vec velocity) {
+        double lift = (.02 - velocity.y()) / (.128 * max(Physics.MIN_SPEED, velocity.horizontal()));
+        return toDegrees(asin(clamp(lift, 0, sin(toRadians(MANEUVER_PITCH)))));
+    }
+
+    private static boolean contact(Replay.Frame failure) {
+        return failure.impact() != null
+                || failure.result() == Replay.Result.BLOCKED
+                || failure.result() == Replay.Result.NO_SUPPORT;
+    }
+
+    // A fallback must retain its own possible first-tick observations, even
+    // when a later candidate fails with different thrust or a different heading.
+    private record Candidate(
+            Control command,
+            List<Replay.Frame> preview,
+            Next nominal,
+            Next alternative,
+            boolean deferred,
+            boolean extended) {}
+
+    // Try one connection from the first clear turn. Split the horizon evenly
+    // between turning and checking the new approach. Both checks and the full
+    // landing must fit the remaining budget, or the verified ignition wins.
+    private Candidate glideApproach(Candidate powered, int limit, boolean preview) {
+        int turn = HORIZON / 2;
+        var path = new ArrayList<Replay.Frame>(HORIZON);
+        for (int alt = 1; alt < DIRECTIONS && steps + 2 * HORIZON < limit; alt++) {
+            if ((alt == BRAKE || alt == GLIDE_BRAKE) && frame.velocity().y() <= 0) continue;
+            path.clear();
+            alternative = null;
+            var cmd = guide(frame, Power.COAST, alt, MANEUVER_PITCH, ridge);
+            if (!check(current, HORIZON, alt, HORIZON, MANEUVER_PITCH, cmd, path))
+                continue;
+            if (path.size() < turn) break;
+            var pivot = path.get(turn - 1);
+            if (pivot.mode() != Mode.GLIDE) break;
+            var tail = Reachability.close(approachTask(pivot), limit - steps - HORIZON, map, true);
+            steps += tail.cost();
+            if (tail.path() == null) break;
+            var route = new ArrayList<Control>();
+            for (int i = 0; i < turn; i++)
+                route.add(new Control(1, path.get(i).look(), Set.of()));
+            route.addAll(Plan.expand(tail.path()));
+            arrival = List.copyOf(route);
+            arrivalTick = frame.tick();
+            path.clear();
+            if (preview) path.add(frame);
+            if (check(current, HORIZON, 0, HORIZON, 0, cmd, preview ? path : null))
+                return new Candidate(cmd, List.copyOf(path), nominal, null, false, false);
+            arrival = List.of();
+            break;
+        }
+        return powered;
+    }
+
+    private Decision accept(Candidate c) {
+        nominal = c.nominal;
+        alternative = c.alternative;
+        extended = c.extended;
+        return new Decision("PREFIX", c.command, c.preview, steps, seen, c.deferred, null);
+    }
+
+    // Both forward maneuvers precede pitch refinement and lateral turns.
+    private static int glideDirection(int index, boolean levelFirst) {
+        if (index == 0) return 0;
+        if (index == 1) return levelFirst ? LEVEL : 1;
+        if (index == 2) return levelFirst ? 1 : LEVEL;
+        if (index == 3) return REFINE;
+        if (index <= LEVEL + 1) return index - 2;
+        return index - 1;
+    }
+
+    private Decision sustain(boolean preview, boolean ground) {
+        steps += endurance.predictionWork(frame.tick());
+        boolean request = endurance.needsRocket(frame);
+        if ((ground || request) && !stock(frame))
+            return failed("ESTIMATE_SPENT", new Evidence("NO_ROCKETS", frame.tick(), null, 0));
+        deferred = request && (frame.tick() + 1 < ignitionHoldUntil
+                || mayLeaveOwner(frame.velocity().scale(Plan.DELAY)));
+        boolean ignite = request && !deferred;
+        var cmd = endurance.command(frame, ignite);
+        int horizon = ground || ignite
+                ? minimumBurn(frame.requested()) + BURN_SPREAD + 8 + (ground ? 1 : 0)
+                : HORIZON;
+        extended = false;
+        proximity = Proximity.CLEAR;
+        var points = preview ? new ArrayList<Replay.Frame>() : null;
+        if (preview) points.add(frame);
+        if (!check(current, horizon, ENDURANCE, horizon, 0, cmd, points)) {
+            String reason = fault.result() == Replay.Result.UNKNOWN ? "UNKNOWN"
+                    : ground && fault.tick() == 1 ? "JUMP_" + fault.result()
+                    : phase() == Endurance.Phase.CLIMB ? "ENDURANCE_CLIMB" : "ENDURANCE_CYCLE";
+            return rejected(reason, fault, 1);
+        }
+        return new Decision("PREFIX", cmd, preview ? List.copyOf(points) : List.of(),
+                steps, seen, deferred, null);
+    }
+
+    private Decision checkExit(boolean preview) {
+        nominal = alternative = null;
+        extended = deferred = false;
+        proximity = Proximity.CLEAR;
+        var points = preview ? new ArrayList<Replay.Frame>() : null;
+        if (preview) points.add(frame);
+        var cmd = exit.command(frame);
+        int horizon = max(HORIZON, exit.fire() - 1 + exit.burn() + 8 - frame.tick());
+        if (!check(current, horizon, EXIT, horizon, MANEUVER_PITCH, cmd, points))
+            return null;
+        return new Decision("PREFIX", cmd, preview ? List.copyOf(points) : List.of(),
+                steps, seen, false, null);
+    }
+
+    private Decision findExit(boolean preview, int limit, int attempts,
+            Replay.Frame first, Replay.Frame unknown) {
+        int burn = minimumBurn(0) + BURN_SPREAD;
+        var edges = new ArrayDeque<Launch.Exit>();
+        for (int delay : new int[] {0, Launch.Exit.DROP}) {
+            var centers = new ArrayDeque<Launch.Exit>();
+            int forward = 1;
+            while (true) {
+                while (centers.isEmpty() && forward <= Launch.Exit.MAX_FORWARD) {
+                    var arc = new Launch.Exit(delay, forward++, HORIZON, burn, 0);
+                    var scan = arc.scan(map, task.start().position());
+                    steps += scan.steps();
+                    if (steps > limit) return rejected("DEPARTURE_BUDGET", first, attempts);
+                    if (scan.prefixBlocked()) {
+                        forward = Launch.Exit.MAX_FORWARD + 1;
+                        break;
+                    }
+                    for (var sector : scan.sectors()) {
+                        centers.add(arc.aim(sector.center()));
+                        // Axis-ordered substeps can clip a jamb. Prefer a centered
+                        // opening elsewhere before trying either half sector.
+                        edges.add(arc.aim(sector.center() - sector.halfWidth() / 2));
+                        edges.add(arc.aim(sector.center() + sector.halfWidth() / 2));
+                    }
+                }
+                // Give the lower approach a share of the same budget before
+                // spending it on small corrections to an obstructed heading.
+                if (centers.isEmpty() && (delay == 0 || edges.isEmpty())) break;
+                attempts++;
+                exit = centers.isEmpty() ? edges.remove() : centers.remove();
+                var d = checkExit(preview);
+                if (d != null) return d;
+                exit = null;
+                if (steps > limit) return rejected("DEPARTURE_BUDGET", first, attempts);
+                if (fault.result() == Replay.Result.UNKNOWN && unknown == null) unknown = fault;
+            }
+        }
+        return unknown == null
+                ? rejected("DEPARTURE_SEARCH", first, attempts)
+                : rejected("UNKNOWN", unknown, attempts);
+    }
+
+    private record Trial(Estimate estimate, double turns, int coast) {}
+
+    // A slow-flight improvement must not displace the original verification
+    // or the turn-smoothing pass. Only this last comparison gets extra work.
+    private int trialLimit(Corridor plan) {
+        return trialEstimate != null && plan != null && plan.tracking == COAST && !anticipate
+                ? TRIAL_LIMIT + TRIAL_LIMIT / 4 : TRIAL_LIMIT;
+    }
+
+    // Reuse the two successor states already checked for each movement. A
+    // trial selects possible observations, never the live player's burn time.
+    private Trial simulate(Terrain view, Corridor route, boolean limitTurns, boolean early, int offset) {
+        int coast = 0;
+        double turns = 0;
+        // A rolling flight can discover a different floor only on approach.
+        // Start those trials from the measured glide, with only unused rockets.
+        var input = frame.tick() == 0 ? task : remainingTask(frame, remainingRockets(frame), TRIAL_TICKS);
+        String order = levels.length() == 1 ? levels : levels.substring(frame.requested());
+        var pilot = new Cruise(input, view, order, order.length(), null);
+        pilot.trial = true;
+        pilot.ascending = ascending;
+        pilot.smooth = limitTurns;
+        pilot.anticipate = anticipate;
+        pilot.correcting = correcting;
+        if (route != null) pilot.corridor = route.copy();
+        Vec lastAim = null;
+        boolean slow = false;
+        while (pilot.frame.result() == Replay.Result.RUNNING && pilot.frame.tick() < TRIAL_TICKS
+                && steps < trialLimit(route)) {
+            var f = pilot.frame;
+            if (route != null && (route.reachedSky(view, f.position())
+                    || f.tick() >= HORIZON && route.nearFrontier(f.position(), 10)))
+                return new Trial(new Estimate(f.tick(), f.requested(), "PREFIX"), turns, coast);
+            var decision = pilot.decide(false);
+            // Per-decision limits must match live flight even on a cache hit.
+            steps += decision.work() - pilot.reused;
+            pilot.reused = 0;
+            if (decision.command() == null) return null;
+            // Repeated burns at one opening suggest a different path may
+            // help. Finish the trial: even a long climb can still succeed.
+            if (route != null && f.mode() == Mode.GLIDE && decision.command().actions().contains(IGNITE)
+                    && task.target().distance(f.position()) > CRUISE_DISTANCE) {
+                var aim = pilot.corridorAim();
+                boolean nearby = route.sameReach(lastAim, aim);
+                if (slow && nearby) stalledTrial = true;
+                slow = nearby;
+                lastAim = aim;
+            }
+            // Squared chord length penalizes abrupt changes, including pitch,
+            // without a wrap discontinuity at +/-180 or an inverse cosine.
+            if (f.mode() == Mode.GLIDE && task.target().distance(f.position()) > APPROACH_RADIUS) {
+                if (f.boostLeft() == 0 && f.velocity().horizontal() < BOOST_SPEED) coast++;
+                var a = Physics.prepare(f.look()).sight();
+                var b = Physics.prepare(decision.command().look()).sight();
+                turns += 2 * (1 - a.x() * b.x() - a.y() * b.y() - a.z() * b.z());
+            }
+            // connect verified the entire unpowered suffix against this view.
+            if (!pilot.arrival.isEmpty())
+                return new Trial(new Estimate(pilot.arrivalTick + pilot.arrival.size(), f.requested(), "PREFIX"), turns, coast);
+            pilot.sample(early, offset);
+        }
+        return pilot.frame.result() == Replay.Result.SUCCESS
+                ? new Trial(new Estimate(pilot.frame.tick(), pilot.frame.requested(), "PREFIX"), turns, coast) : null;
+    }
+
+    private void sample(boolean early, int offset) {
+        boolean onset = early && frame.pending() && frame.awaitingThrust();
+        boolean burnout = frame.boostLeft() > 0 && frame.boostLeft() == BURN_SPREAD - offset;
+        var next = alternative != null && (onset || burnout)
+                ? alternative : nominal;
+        observe(next.frame.velocity());
+    }
+
+    private boolean toSky(Vec goal) {
+        if (!Corridor.belowSurface(map, frame.position(), goal)) return false;
+        var view = map.snapshot();
+        var missed = new ArrayList<Corridor>();
+        for (int stride = Corridor.COARSE; stride >= Corridor.FINE && steps < TRIAL_LIMIT; stride--) {
+            var plan = Corridor.escape(view, frame.position(), goal, stride);
+            if (plan == null) continue;
+            if (flyOut(view, plan)) return true;
+            missed.add(plan);
+        }
+        for (var plan : missed) {
+            if (steps >= TRIAL_LIMIT) break;
+            if (flyOut(view, plan.follow(CLOSE))) return true;
+        }
+        if (missed.isEmpty() || steps >= TRIAL_LIMIT) return false;
+        var last = Corridor.escape(view, frame.position(), goal, Corridor.CORNER_STEP);
+        return last != null && flyOut(view, last.follow(CLOSE));
+    }
+
+    private boolean flyOut(Terrain view, Corridor plan) {
+        if (!verifiedExit(view, plan)) return false;
+        // Tight turns are sensitive to one-tick shifts. Cross both onsets
+        // with every duration, skipping the four pairs checked above.
+        if (plan.tracking == CLOSE) {
+            for (int offset = 0; offset <= BURN_SPREAD; offset++) {
+                if (offset != 2 && offset != 0 && simulate(view, plan, false, true, offset) == null) return false;
+                if (offset != 9 && offset != BURN_SPREAD && simulate(view, plan, false, false, offset) == null) return false;
+            }
+        }
+        corridor = plan;
+        extending = false;
+        return true;
+    }
+
+    private boolean verifiedExit(Terrain view, Corridor plan) {
+        return simulate(view, plan, false, true, 2) != null
+                && simulate(view, plan, false, false, 9) != null
+                && simulate(view, plan, false, true, 0) != null
+                && simulate(view, plan, false, false, BURN_SPREAD) != null;
+    }
+
+    private double bestTurns = Double.POSITIVE_INFINITY;
+    private boolean stalledTrial;
+    private int slowTicks;
+
+    private boolean acceptable(Trial sample) {
+        // Each alternative timing must improve on the original pair's mean
+        // turn cost without increasing either estimated resource maximum.
+        return sample != null && (!anticipate || sample.estimate.rockets <= trialEstimate.rockets
+                && sample.estimate.ticks <= trialEstimate.ticks && sample.turns * 2 < bestTurns);
+    }
+
+    private boolean verify(Terrain view, Corridor plan, boolean limitTurns) {
+        return verify(view, plan, limitTurns, correcting);
+    }
+
+    private boolean verify(Terrain view, Corridor plan, boolean limitTurns, boolean checkMiddle) {
+        if (steps >= trialLimit(plan)) return false;
+        // Include both endpoints of the burn window. Interior expiries and
+        // subsequent rockets still need independent rolling checks.
+        var a = simulate(view, plan, limitTurns, true, 0);
+        if (!acceptable(a)) return false;
+        var b = stock(frame) ? simulate(view, plan, limitTurns, false, BURN_SPREAD) : a;
+        if (!acceptable(b)) return false;
+        int ticks = max(a.estimate.ticks, b.estimate.ticks);
+        int rockets = max(a.estimate.rockets, b.estimate.rockets);
+        int slow = max(a.coast, b.coast);
+        // A last-rocket climb cannot retry a missed opening. Cross both
+        // onsets with every duration. Otherwise test the middle first and
+        // cover the rest once for a route rescued by another controller.
+        boolean lastClimb = ascending && remainingRockets(frame) == 1;
+        boolean retry = trialEstimate == null && plan != null && plan.tracking != NORMAL;
+        if ((checkMiddle || ascending || retry) && stock(frame)) {
+            int extra = lastClimb ? 2 * BURN_SPREAD : retry ? BURN_SPREAD + 1 : 2;
+            for (int i = 0; i < extra; i++) {
+                boolean early = i % 2 == 0;
+                int offset;
+                if (lastClimb) {
+                    // Early/shortest and late/longest were already tested.
+                    offset = i / 2 + (early ? 1 : 0);
+                } else if (i < 2) offset = BURN_SPREAD / 2 + i;
+                else {
+                    offset = i - 1;
+                    if (offset == BURN_SPREAD / 2 || offset == BURN_SPREAD / 2 + 1) continue;
+                    early = offset % 2 == 0;
+                }
+                var sample = simulate(view, plan, limitTurns, early, offset);
+                if (!acceptable(sample)) return false;
+                ticks = max(ticks, sample.estimate.ticks);
+                rockets = max(rockets, sample.estimate.rockets);
+                slow = max(slow, sample.coast);
+            }
+        }
+        double cost = a.turns + b.turns;
+        boolean faster = plan != null && plan.tracking == COAST && trialEstimate != null && !anticipate;
+        boolean improve = faster
+                ? ticks + HORIZON <= trialEstimate.ticks && rockets <= trialEstimate.rockets
+                        && slow * 2 <= slowTicks && cost <= bestTurns
+                : cost < bestTurns;
+        if (improve) {
+            slowTicks = slow;
+            bestTurns = cost;
+            trialEstimate = new Estimate(ticks, rockets, "PREFIX");
+            corridor = plan;
+            smooth = limitTurns;
+        }
+        // Stop early below the cost of six right-angle turns across both trials.
+        return bestTurns < TURN_COST;
+    }
+
+    private void tryGentlerPath(Terrain view, Vec goal, Corridor route, Corridor reverse) {
+        if (trialEstimate != null || steps >= TRIAL_LIMIT || route == null && reverse == null
+                || route != null && route.straight()) return;
+        var a = Corridor.search(view, frame, goal, false, true);
+        if (a != null && !a.samePath(route) && !a.samePath(reverse)) verify(view, a, true, true);
+        if (trialEstimate != null || steps >= TRIAL_LIMIT) return;
+        var b = Corridor.search(view, frame, goal, true, true);
+        if (b != null && !b.samePath(route) && !b.samePath(reverse) && !b.samePath(a)) {
+            verify(view, b, true, true);
+            if (trialEstimate == null) verify(view, b.follow(COAST), true, true);
+        }
+    }
+
+    private boolean preflight(Vec goal) {
+        var view = map.snapshot();
+        stalledTrial = false;
+        var route = Corridor.search(view, frame, goal, false, false);
+        boolean direct = route != null && route.straight();
+        if (direct && verify(view, null, false)) return true;
+        if (route != null && verify(view, route, true)) return true;
+        var reverse = steps >= TRIAL_LIMIT ? null : Corridor.search(view, frame, goal, true, false);
+        if (reverse != null && !(direct && reverse.straight())) verify(view, reverse, true);
+        // Only a failed preflight can trigger another search. At a stalled
+        // bend try new geometry first, otherwise keep the usual retries first.
+        boolean detourFirst = stalledTrial;
+        if (detourFirst) tryGentlerPath(view, goal, route, reverse);
+        // A missed turn or a grid miss does not rule out the unrestricted controller.
+        if (trialEstimate == null && route != null) verify(view, route, false);
+        if (trialEstimate == null && !direct) verify(view, null, false);
+        if (trialEstimate == null && reverse != null) verify(view, reverse, false);
+        // Preserve a verified flight. Only spend leftover trial work on a
+        // controller that can deviate briefly, then intercept the guide.
+        if (trialEstimate == null && steps < TRIAL_LIMIT) {
+            correcting = true;
+            if (route != null) verify(view, route, true);
+            if (trialEstimate == null && reverse != null && !direct) verify(view, reverse, true);
+            correcting = trialEstimate != null;
+        }
+        if (!detourFirst) tryGentlerPath(view, goal, route, reverse);
+        if (trialEstimate == null && steps < TRIAL_LIMIT) {
+            if (route != null) verify(view, route.follow(CLOSE), false, true);
+            if (trialEstimate == null && reverse != null && !direct) verify(view, reverse.follow(CLOSE), false, true);
+        }
+        // Spend only remaining work on improving a verified, high-turn route.
+        // Failed trials leave the original guide and controller intact.
+        if (trialEstimate != null && corridor != null && bestTurns >= TURN_COST && steps < TRIAL_LIMIT) {
+            double original = bestTurns;
+            anticipate = true;
+            verify(view, corridor, false, true);
+            anticipate = bestTurns < original;
+        }
+        if (smooth && !anticipate && corridor != null && corridor.tracking == NORMAL
+                && slowTicks >= 3 * HORIZON) {
+            verify(view, corridor.follow(COAST), true, true);
+        }
+        return trialEstimate != null;
+    }
+
+    private boolean thrustTimedOut() {
+        return lateTicks > 0 && lateTicks + Plan.DELAY - 1 >= MAX_ONSET_DELAY;
+    }
+
+    public Decision decide(boolean preview) {
+        return decide(preview, false);
+    }
+
+    boolean seekAlternate() {
+        return seekAlternate;
+    }
+
+    private enum Outlook { LANDING, BLOCKED, SLIDING, UNCERTAIN }
+
+    private void rejoin(Corridor route) {
+        corridor = route;
+        extending = anticipate = correcting = false;
+        smooth = true;
+        ascending = frame.position().y() < task.target().center().y();
+    }
+
+    // An unpowered forecast ends at the next request. Only test thrust
+    // timings when checking that last request or a new route to the pad.
+    private Outlook forecast(Terrain view, Corridor route, Control expected, boolean powered,
+            boolean early, int offset) {
+        var pilot = new Cruise(this, view);
+        if (route != null) pilot.rejoin(route.copy());
+        int limit = !powered ? FORECAST_LIMIT / 2 : route == null ? FORECAST_LIMIT * 2 : FORECAST_LIMIT;
+        int horizon = powered ? TRIAL_TICKS : 3 * HORIZON;
+        while (pilot.frame.tick() - frame.tick() < horizon && forecastWork < limit) {
+            var d = pilot.select(false, false);
+            forecastWork += d.work() - pilot.reused;
+            pilot.reused = 0;
+            if (pilot.frame == frame && expected != null && !expected.equals(d.command()))
+                return Outlook.UNCERTAIN;
+            if (d.command() == null)
+                return switch (d.status()) {
+                    case "ROUTE_SEARCH" -> Outlook.BLOCKED;
+                    case "SLIDE" -> Outlook.SLIDING;
+                    default -> Outlook.UNCERTAIN;
+                };
+            if (!pilot.arrival.isEmpty()) return Outlook.LANDING;
+            if (!powered && d.command().actions().contains(IGNITE)) break;
+            pilot.sample(early, offset);
+            if (pilot.frame.result() == Replay.Result.SUCCESS) return Outlook.LANDING;
+        }
+        return Outlook.UNCERTAIN;
+    }
+
+    private Decision monitor(Decision d, boolean preview) {
+        if (d.command() == null || !seen || frame.mode() != Mode.GLIDE || awaitingCoast()
+                || !arrival.isEmpty() || exit != null || endurance != null || !stock(frame)) return d;
+        boolean ignite = d.command().actions().contains(IGNITE);
+        boolean covered = corridor != null || extending || trialEstimate != null || Double.isFinite(ceiling);
+        boolean last = ignite && remainingRockets(frame) == 1 && covered;
+        boolean rolling = extending && (checkedBurn != frame.requested() || frame.tick() >= nextForecast);
+        if (!last && (ignite || !rolling && (!contactAhead || brakeEarly))) return d;
+
+        checkedBurn = frame.requested();
+        nextForecast = frame.tick() + 2 * HORIZON;
+        forecastWork = 0;
+        var view = map.snapshot();
+        var ahead = forecast(view, null, d.command(), last, true, 0);
+        if (!ignite && ahead == Outlook.SLIDING && !brakeEarly) {
+            // One sliding candidate is common, even on a successful approach.
+            // Only demand earlier braking if the closed-loop glide also fails.
+            brakeEarly = true;
+            forecastWork += d.work();
+            d = select(preview, false);
+            last = covered && remainingRockets(frame) == 1 && d.command() != null
+                    && d.command().actions().contains(IGNITE);
+            if (last) ahead = forecast(view, null, d.command(), true, true, 0);
+        }
+        if ((last || rolling) && ahead == Outlook.BLOCKED) {
+            d = reconsider(d, preview, view, last);
+        }
+        return new Decision(d.status(), d.command(), d.preview(), d.work() + forecastWork,
+                d.targetKnown(), d.ignitionDeferred(), d.evidence());
+    }
+
+    private Decision reconsider(Decision d, boolean preview, Terrain view, boolean last) {
+        // Require agreement on both extremes before withholding the final
+        // rocket. When a passage exists also test the two middle timings.
+        // A missing observation or exhausted forecast never vetoes a command.
+        if (last && forecast(view, null, d.command(), true, false, BURN_SPREAD) != Outlook.BLOCKED)
+            return d;
+        var guide = Corridor.search(view, frame, task.target().center(), false, false);
+        if (guide != null) {
+            if (last && (forecast(view, null, d.command(), true, true, BURN_SPREAD / 2) != Outlook.BLOCKED
+                    || forecast(view, null, d.command(), true, false, BURN_SPREAD / 2 + 1) != Outlook.BLOCKED))
+                return d;
+            int spent = forecastWork;
+            forecastWork = 0;
+            boolean verified = forecast(view, guide, null, true, true, 0) == Outlook.LANDING
+                    && forecast(view, guide, null, true, false, BURN_SPREAD) == Outlook.LANDING;
+            forecastWork += spent;
+            if (verified) {
+                rejoin(guide);
+                forecastWork += d.work();
+                return select(preview, false);
+            }
+        }
+        if (last) return failed("ROCKET_RESERVE", null);
+        if (frame.tick() == 0) return failed("CORRIDOR_SEARCH", null);
+        // Keep the local continuation unless the live client can verify a
+        // complete diversion now. There is no pending ignition on this path.
+        seekAlternate = true;
+        return d;
+    }
+
+    Decision decide(boolean preview, boolean wholeRoute) {
+        seekAlternate = contactAhead = false;
+        var d = select(preview, wholeRoute);
+        return trial || wholeRoute ? d : monitor(d, preview);
+    }
+
+    // A whole-route proof shares its computation budget across all remaining ticks.
+    private Decision select(boolean preview, boolean wholeRoute) {
+        if (thrustTimedOut()) return failed("THRUST_TIMEOUT", null);
+        var choice = decideOnce(preview, wholeRoute, false);
+        if (choice.command() != null || frame.mode() != Mode.GLIDE
+                || !choice.status().startsWith("ROUTE_")) return choice;
+        // A burn outside the trial samples can require full steering authority.
+        int spent = 0;
+        if (anticipate || smooth) {
+            spent = steps;
+            // With a projected guide, lift the angular limit only for this
+            // checked escape. Resume normal steering on the next observation.
+            release = anticipate;
+            smooth = false;
+            choice = decideOnce(preview, wholeRoute, false);
+            release = false;
+        }
+        // An unsampled timing may defeat both controllers. Keep the extra
+        // four commands for live recovery; trials must pass without that help.
+        if (!trial && !correcting && corridor != null && corridor.tracking != CLOSE && choice.status().equals("ROUTE_SEARCH")
+                && hasReserve(frame) && canCorrect()) {
+            spent += steps;
+            correcting = true;
+            choice = decideOnce(preview, wholeRoute, true);
+        }
+        if (spent == 0) return choice;
+        steps += spent;
+        return new Decision(choice.status(), choice.command(), choice.preview(), steps,
+                choice.targetKnown(), choice.ignitionDeferred(), choice.evidence());
+    }
+
+    private boolean canCorrect() {
+        return arrival.isEmpty() && task.target().distance(frame.position()) > APPROACH_RADIUS;
+    }
+
+    private Decision decideOnce(boolean preview, boolean wholeRoute, boolean correctionsOnly) {
+        nominal = alternative = null;
+        steps = 0;
+        seen = false;
+        boolean ground = frame.mode() == Mode.GROUND;
+        if (frame.result() != Replay.Result.RUNNING)
+            return rejected((ground ? "START_" : "") + frame.result(), frame, 0);
+        if (ground) {
+            var hit = map.sweep(frame.position(), Vec.ZERO, Terrain.STANDING, "");
+            if (hit.kind() != Terrain.Kind.CLEAR) {
+                String cause =
+                        hit.kind() == Terrain.Kind.UNSUPPORTED ? "NO_SUPPORT" : hit.kind().name();
+                return failed("START_" + cause, new Evidence(cause, frame.tick(), hit.cell(), 0));
+            }
+        }
+        // Resolve the first time the column loads. Do not follow a support
+        // that later disappears down to another floor.
+        var resolved = map.resolve(task.target());
+        if (resolved != task.target()) task = task.withTarget(resolved);
+        var goal = resolved.center();
+        int x = (int) floor(goal.x()), y = (int) ceil(goal.y()) - 1, z = (int) floor(goal.z());
+        var support = map.at(x, y, z);
+        seen = support.shape() != Terrain.Shape.UNKNOWN;
+        if (seen) {
+            if (!support.surface().equals(resolved.surface()) || resolved.drop() != 0)
+                return targetFailure("TARGET_SUPPORT", support, x, y, z);
+            var hit = map.sweep(goal, Vec.ZERO, Terrain.STANDING, resolved.surface());
+            if (hit.kind() == Terrain.Kind.UNSUPPORTED)
+                return targetFailure("TARGET_SUPPORT", support, x, y, z);
+            if (hit.kind() != Terrain.Kind.CLEAR) {
+                var cell = hit.cell();
+                if (hit.kind() == Terrain.Kind.UNKNOWN) seen = false;
+                return targetFailure(seen ? "TARGET_CLEARANCE" : "TARGET_UNKNOWN",
+                        map.at(cell.x(), cell.y(), cell.z()), cell.x(), cell.y(), cell.z());
+            }
+        }
+        if (!seen && task.target().distance(frame.position()) < 24)
+            return targetFailure("TARGET_UNKNOWN", Terrain.Block.UNKNOWN, x, y, z);
+        if (endurance != null) {
+            if (!endurance.prepare(frame)) return rejected("ENDURANCE_HEIGHT", frame, 0);
+            if (phase() != Endurance.Phase.APPROACH) return sustain(preview, ground);
+        }
+        double distance = task.target().distance(frame.position());
+        boolean finalVisible = seen && distance <= Corridor.RANGE;
+        // A locally clear glide can converge on the underside of a platform.
+        // Verify an ascent to the actual landing level before spending altitude.
+        if (!trial && !predicting && !wholeRoute && endurance == null && seen && distance <= CRUISE_DISTANCE
+                && corridor == null && trialEstimate == null && arrival.isEmpty()
+                && frame.mode() == Mode.GLIDE && exit == null && !awaitingCoast()
+                && goal.y() - frame.position().y() > Terrain.STANDING) {
+            ascending = true;
+            if (!preflight(goal))
+                return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_BUDGET" : "CORRIDOR_SEARCH", null);
+            extending = false;
+            ceiling = Double.POSITIVE_INFINITY;
+        }
+        if (!trial && !predicting && frame.tick() == 0 && stock(frame) && endurance == null && !wholeRoute
+                && distance > CRUISE_DISTANCE) {
+            // A loaded destination can be beyond the normal rolling horizon.
+            // Try a complete flight first, keeping the frontier search on a miss.
+            boolean longer = ground && seen && !finalVisible && distance <= 2 * Corridor.RANGE;
+            if (longer && Corridor.enclosed(map, frame.position(), goal, distance, true, true)
+                    && preflight(goal)) {
+                extending = false;
+            } else if (Corridor.enclosed(map, frame.position(), goal, distance, ground, finalVisible)) {
+                extending = !ground || !finalVisible;
+                // A forward path through loaded cells may be impossible to
+                // enter. Prefer a flight-checked exit before a geometric frontier.
+                if (extending && ground) toSky(goal);
+                else if (!extending && !preflight(goal))
+                    return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_BUDGET" : "CORRIDOR_SEARCH", null);
+            } else if (ground) {
+                // An open or unknown column ahead can rule out an enclosed
+                // route even though the launch is still deep under a roof.
+                toSky(goal);
+            }
+        }
+        if (extending && arrival.isEmpty() && frame.tick() >= nextExtension && distance > 10
+                && (corridor == null || corridor.refresh(frame.position(), finalVisible))) {
+            nextExtension = frame.tick() + 12;
+            var leg = Corridor.extend(map, frame.position(), goal, ground, finalVisible, false);
+            // Retry without the extra geometric margin only after testing the
+            // physical flight beyond the point where rolling replanning starts.
+            if (leg == null && ground && !finalVisible && steps < TRIAL_LIMIT) {
+                var view = map.snapshot();
+                var narrow = Corridor.extend(view, frame.position(), goal, true, false, true);
+                if (narrow != null && verifiedExit(view, narrow)) leg = narrow;
+            }
+            if (leg != null) corridor = leg;
+            else if (ground)
+                return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_BUDGET" : "CORRIDOR_PREFIX", null);
+        }
+        if (corridor != null && corridor.reachedSky(map, frame.position())) {
+            corridor = null;
+            ceiling = Double.POSITIVE_INFINITY;
+        }
+        if (corridor != null) {
+            corridor.ahead(frame.position(), true);
+            ridge = Relief.CLEAR;
+            ceiling = corridor.approachHeight(goal);
+        } else if (endurance == null && !wholeRoute && arrival.isEmpty()
+                && distance > CRUISE_DISTANCE && frame.tick() % HORIZON == 0
+                && (stock(frame) || Double.isFinite(ceiling))) {
+            ceiling = Relief.headroom(map, frame.position(), goal, distance, Double.isFinite(ceiling));
+            if (Double.isFinite(ceiling)) ridge = Relief.CLEAR;
+        }
+        if (map.heights != null && corridor == null && !Double.isFinite(ceiling)
+                && endurance == null && !wholeRoute
+                && frame.tick() % Relief.INTERVAL == 0) {
+            ridge = distance > CRUISE_DISTANCE && arrival.isEmpty()
+                    ? ridge.ahead(map, task.known(), frame.position(), goal, distance, hasReserve(frame))
+                    : Relief.CLEAR;
+        }
+        turnRoom = seen && (!Double.isFinite(ceiling)
+                || frame.position().y() - goal.y() > DESCENT_RESERVE) && hasTurnRoom(goal, 2);
+        wideTurn = turnRoom && hasTurnRoom(goal, 7);
+        if (exit != null) {
+            // Recheck the whole remaining departure against the current snapshot.
+            if (!ground && exit.active(frame)) {
+                var d = checkExit(preview);
+                if (d != null) return d;
+            }
+            exit = null;
+        }
+        connect(wholeRoute);
+        int approachWork = steps;
+        Replay.Frame first = null, unknown = null;
+        boolean changePower =
+                frame.mode() == Mode.GLIDE
+                        && arrival.isEmpty()
+                        && canIgnite(frame)
+                        && !mayLeaveOwner(frame.velocity().scale(Plan.DELAY));
+        int attempts = 0;
+        // Start both horizons at deployment. Counting the unsteered jump
+        // would end the turn and the safety check one tick too early.
+        int jump = ground ? 1 : 0;
+        boolean departure = ground || frame.mode() == Mode.AIR;
+        boolean covered = false;
+        String stage = departure ? "DEPARTURE" : "ROUTE";
+        boolean rising =
+                frame.mode() == Mode.GLIDE && frame.velocity().y() > 0 && arrival.isEmpty();
+        Candidate fallback = null;
+        int limit = approachWork + SEARCH_LIMIT;
+        // Once the current impulse can be the last, a turn can spend momentum
+        // that no further rocket can restore. Prefer steering along the bearing.
+        boolean conserve =
+                frame.mode() == Mode.GLIDE
+                        && arrival.isEmpty()
+                        && !hasReserve(frame)
+                        && !frame.awaitingThrust()
+                        && frame.boostLeft() <= BURN_SPREAD
+                        && task.target().distance(frame.position()) > APPROACH_RADIUS;
+        boolean levelFirst = false;
+        // Above the destination, a blocked descent often needs lateral room.
+        // Test the glide fan before either powered escape: another long burn
+        // can return us to the same obstruction without losing altitude. Keep
+        // the early escape when diverting could spend the braking reserve.
+        boolean glideFirst =
+                changePower
+                        && task.target().distance(frame.position()) <= APPROACH_RADIUS
+                        && Guidance.energy(frame.position(), frame.velocity(), goal)
+                                > DESCENT_RESERVE;
+        int directions = DIRECTIONS + (glideFirst ? 2 : 0);
+        var retries = new ArrayList<Integer>();
+        int longest = 0;
+        int adjust = corridor != null && (correcting || corridor.tracking == CLOSE) && !conserve && canCorrect() ? ADJUSTMENTS : 0;
+        // Try the guide first, then its neighbors, then the original fan.
+        int last = correctionsOnly ? adjust : adjust + directions;
+        for (int j = correctionsOnly ? 1 : 0; j <= last + retries.size(); j++) {
+            int i = max(0, j - adjust);
+            // With no reserve there are no ignition retries. Otherwise keep
+            // refinement last so it cannot displace a powered escape.
+            int alt;
+            if (j > 0 && j <= adjust) alt = ADJUST - j + 1;
+            else if (conserve) alt = glideDirection(i, levelFirst);
+            else if (i < DIRECTIONS) alt = i;
+            else if (i < directions) alt = i - DIRECTIONS;
+            else if (i < directions + retries.size()) alt = retries.get(i - directions);
+            else alt = REFINE;
+            boolean refine = alt == REFINE;
+            if (refine
+                    && (frame.mode() != Mode.GLIDE
+                            || !conserve && fallback != null
+                            || first != null && !contact(first))) continue;
+            extended = !conserve && !refine && i >= directions;
+            if (refine) alt = 1;
+            if (alt == BRAKE && !rising) continue;
+            if (alt == GLIDE_BRAKE
+                    && (!rising
+                            || fallback != null
+                            || frame.awaitingThrust()
+                            || frame.boostLeft() > 0)) continue;
+            // Only pair the direct bearing and forward climb. Check the usual steering
+            // fan once, leaving the resource and search budgets shared by all candidates.
+            int options = !extended && changePower && !glideFirst && (alt == 0 || alt == 1) ? 2 : 1;
+            Power power = extended || options == 2 && alt == 1 ? Power.BOOST : Power.AUTO;
+            if (glideFirst) power = i < DIRECTIONS ? Power.COAST : Power.BOOST;
+            if (refine || alt == BRAKE || alt == GLIDE_BRAKE) power = Power.COAST;
+            double lower = 0, upper = 0;
+            if (refine) {
+                upper = climbRange();
+                if (upper == 0) continue;
+                options = conserve ? GLIDE_PITCH_TRIALS : PITCH_TRIALS;
+                if (conserve && frame.boostLeft() > 0) options += RECOVERY_PITCH_TRIALS + 1;
+            }
+            int duration = (alt <= ADJUST ? HORIZON / 3 : HORIZON) + jump;
+            for (int option = 0; option < options; option++) {
+                if (refine && option == GLIDE_PITCH_TRIALS) {
+                    // A different coast changes the admissible climb range.
+                    // Restart refinement only if no forward maneuver was safe.
+                    if (fallback != null) break;
+                    alt = RECOVER;
+                    lower = 0;
+                    upper = climbRange();
+                }
+                if (steps > limit)
+                    return fallback != null
+                            ? accept(fallback)
+                            : rejected(stage + "_BUDGET", first, attempts);
+                nominal = alternative = null;
+                proximity = Proximity.CLEAR;
+                deferred = false;
+                // Include the level continuation itself so the next decision
+                // can follow the same prediction without another pitch change.
+                boolean level = alt == RECOVER && option == options - 1;
+                double lift = level ? 0 : (lower + upper) * .5;
+                double climbPitch = refine ? toDegrees(asin(lift)) : MANEUVER_PITCH;
+                var cmd = guide(frame, power, alt, climbPitch, ridge);
+                boolean ignite = cmd.actions().contains(IGNITE);
+                // Never spend another rocket just to obtain a wider margin.
+                if (fallback != null && ignite) {
+                    power = Power.COAST;
+                    continue;
+                }
+                attempts++;
+                var points = preview ? new ArrayList<Replay.Frame>() : null;
+                if (preview) points.add(frame);
+                int horizon =
+                        ground || ignite
+                                ? minimumBurn(frame.requested()) + BURN_SPREAD + 8 + jump
+                                : HORIZON;
+                if (check(current, horizon, alt, duration, climbPitch, cmd, points)) {
+                    // Reject residual sliding before issuing the contact action. A verified
+                    // zero-speed landing is independent of ordinary ground friction.
+                    if (nominal.frame.impact() != null
+                            && nominal.frame.impact().horizontal() >= Physics.MIN_SPEED) {
+                        if (fallback != null) return accept(fallback);
+                        return failed(
+                                "SLIDE",
+                                new Evidence(
+                                        "SLIDE",
+                                        nominal.frame.tick(),
+                                        nominal.frame.cell(),
+                                        attempts));
+                    }
+                    var candidate =
+                            new Candidate(
+                                    cmd,
+                                    preview ? List.copyOf(points) : List.of(),
+                                    nominal,
+                                    alternative,
+                                    deferred,
+                                    extended);
+                    if (proximity == Proximity.CLEAR) {
+                        if (ignite
+                                && changePower
+                                && !glideFirst
+                                && alt == 0
+                                && task.target().distance(frame.position()) <= APPROACH_RADIUS)
+                            candidate = glideApproach(candidate, limit, preview);
+                        return accept(candidate);
+                    }
+                    if (fallback == null) {
+                        fallback = candidate;
+                        limit = min(limit, steps + CLEARANCE_LIMIT);
+                    }
+                    // A close pass can guide the next pitch just like a collision,
+                    // but must never invalidate a verified fallback.
+                    if (refine && conserve) {
+                        if (proximity == Proximity.ABOVE) upper = lift;
+                        else lower = lift;
+                        continue;
+                    }
+                    // The other power option would require ignition.
+                    break;
+                }
+                // Every direction uses the same unsteered jump. A later rejection
+                // belongs to the sampled continuation, not to the jump itself.
+                if (ground && fault.tick() == frame.tick() + 1)
+                    return rejected("JUMP_" + fault.result(), fault, 1);
+                // Shifting the climb only helps if the climb itself was
+                // obstructed. Do not admit a longer stay inside a deep well.
+                if (departure && alt == VERTICAL && fault.tick() <= frame.tick() + duration)
+                    covered = true;
+                if (fault.result() == Replay.Result.UNKNOWN && unknown == null) unknown = fault;
+                if (!arrival.isEmpty() || frame.mode() == Mode.LANDING) {
+                    return rejected(
+                            unknown != null ? "UNKNOWN" : "APPROACH_" + fault.result(),
+                            fault,
+                            attempts);
+                }
+                if (first == null) {
+                    first = fault;
+                    // Repeated steep pull-ups after a blocked dive can spend the
+                    // speed needed to clear a broad surface. If a level glide
+                    // typically loses less height, check that maneuver first.
+                    levelFirst =
+                            conserve
+                                    && frame.boostLeft() == 0
+                                    && cmd.look().pitch() > 0
+                                    && fault.impact() != null
+                                    && frame.position().y() - fault.position().y()
+                                            > HORIZON * LEVEL_SINK;
+                }
+                if (alt == 0 && ridge != Relief.CLEAR && (ridge.via() != null || hitCeiling())) {
+                    // A sampled detour can hide a wall, a climb can hit a roof.
+                    // Retry once within budget. A blocked descent, in contrast,
+                    // still needs the altitude reference on subsequent ticks.
+                    ridge = Relief.CLEAR;
+                    options++;
+                    continue;
+                }
+                if (refine) {
+                    // Height need not increase with pitch, especially after burnout.
+                    // Contact only orders the next trial. Every branch is replayed.
+                    if (!contact(fault)) break;
+                    if (hitCeiling()) upper = lift;
+                    else lower = lift;
+                    continue;
+                }
+                // Leveling off does not cancel the upward velocity immediately.
+                // Reserve up to four ticks for it to decay, keeping at least half
+                // the climb (rounded down). Check all burnouts over the full horizon.
+                if (alt == VERTICAL
+                        && duration == HORIZON
+                        && frame.boostLeft() > 0
+                        && fault.tick() > frame.tick() + 2
+                        && hitCeiling()) {
+                    int time = fault.tick() - frame.tick();
+                    duration = max(time / 2, time - VERTICAL_LEAD);
+                    options++;
+                    continue;
+                }
+                // Only a failure after the steering cutoff can be repaired this way.
+                if (!extended && alt > 0 && fault.tick() > frame.tick() + duration) {
+                    // Require lateral motion on departure. A longer vertical
+                    // ascent alone could admit a jump into a deep shaft.
+                    boolean retry =
+                            departure
+                                    ? alt <= CLIMB_TURNS.length
+                                            && (ground ? canIgnite(frame) : ignite)
+                                    : ignite && progressed();
+                    if (retry) {
+                        // Near the budget cap only one powered extension may
+                        // fit. Start with the turn that stayed clear longest.
+                        if (!departure && fault.tick() > longest) {
+                            longest = fault.tick();
+                            retries.addFirst(alt);
+                        } else retries.add(alt);
+                    }
+                }
+                power = ignite ? Power.COAST : Power.BOOST;
+            }
+        }
+        if (fallback != null) return accept(fallback);
+        if (covered && canIgnite(frame) && task.start().mode() == Mode.GROUND
+                && task.start().velocity().equals(Vec.ZERO))
+            return findExit(preview, limit, attempts, first, unknown);
+        return unknown == null
+                ? rejected(stage + "_SEARCH", first, attempts)
+                : rejected("UNKNOWN", unknown, attempts);
+    }
+
+    public Replay.Frame observe(Vec velocity) {
+        if (nominal == null) throw new IllegalStateException("missing decision");
+        Next next = nominal;
+        if (frame.awaitingThrust() && !frame.pending() && nominal.frame.thrust()
+                && Guidance.dist(velocity, nominal.frame.velocity()) > Guidance.NOISE) {
+            // An impulse changes only the post-move velocity. The very same
+            // swept move can end in a coast during a client catch-up frame.
+            // Keep the request outstanding and forbid another use.
+            var coast = step(current, new Control(1, nominal.frame.look(), Set.of()), Burn.CONTINUE);
+            if (coast.frame.result() == Replay.Result.RUNNING
+                    && Guidance.dist(velocity, coast.frame.velocity()) < 1e-6) next = coast;
+        } else if (alternative != null) {
+            double residual = Guidance.dist(velocity, alternative.frame.velocity());
+            boolean earlyLoss = frame.boostLeft() > BURN_SPREAD;
+            boolean strict = frame.pending() || earlyLoss;
+            if (residual < Guidance.dist(velocity, nominal.frame.velocity())
+                    && (!strict || residual < 1e-6)) {
+                next = alternative;
+                // An early loss of thrust doesn't establish that the rocket is gone.
+                if (earlyLoss) ignitionHoldUntil = frame.tick() + 1 + frame.boostLeft();
+            }
+        }
+        lateTicks = frame.awaitingThrust() && !frame.pending() && next.frame.awaitingThrust()
+                ? lateTicks + 1 : 0;
+        // The jump and deployment preview the same ignition.
+        if (extended && next.frame.requested() > frame.requested()) lastExtension = frame.position();
+        if (next.frame.requested() > frame.requested()) brakeEarly = false;
+        current = next;
+        frame = next.frame;
+        nominal = alternative = null;
+        return frame;
+    }
+}

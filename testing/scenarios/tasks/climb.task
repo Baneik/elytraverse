@@ -1,0 +1,8 @@
+flight 1
+known -32 -12 -32 32 40 80
+fill 0 SOLID:launch -1 -1 -1 1 -1 1
+fill 0 SOLID:pad -1 4 44 1 4 46
+start GROUND 0.5 0 0.5 0 0 0 0 0
+gear 100 1 0
+target pad 0.5 5 45.5 1.25 0
+limits 140 1 0.35 0.2

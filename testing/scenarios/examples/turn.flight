@@ -1,0 +1,19 @@
+flight 1
+# A short takeoff strip and a separate platform at the same elevation.
+known -4 -4 -4 4 12 50
+fill 0 SOLID:runway -1 -1 -1 0 -1 1
+fill 0 SOLID:pad -1 -1 37 0 -1 40
+start GROUND 0 0 0 0 0 0 0 0
+gear 100 1 0
+target pad 0 0 39 1 0
+limits 120 1 0.35 0.2
+
+control 1 0 0 JUMP
+control 1 0 -15 DEPLOY
+control 14 0 -10 IGNITE
+control 16 0 25
+control 88 180 0
+
+# The confirmation and the first impulse are independent events.
+confirm 4
+boost 5 10

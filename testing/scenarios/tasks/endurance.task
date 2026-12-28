@@ -1,0 +1,9 @@
+flight 1
+# Synthetic Overworld route. Explicitly declare the upper air in this fixture.
+known -256 -64 -128 256 560 10256
+start GROUND 0.5 64 0.5 0 0 0 0 -50
+gear 432 8 0
+target pad 0.5 64 10000.5 0.16 0
+limits 8000 8 0.35 0.2
+fill 0 SOLID -2 63 -2 2 63 2
+fill 0 SOLID:pad -2 63 9998 2 63 10002
