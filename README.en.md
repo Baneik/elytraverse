@@ -19,7 +19,7 @@ Take off from the mouth of a cave, clear the ridge and land back at your base. E
 
 ### First flight
 
-Install [Fabric](https://fabricmc.net/use/installer/) for your Minecraft Java version. Put the matching [Elytraverse JAR](docs/developer/build.md) and [Fabric API](https://modrinth.com/mod/fabric-api) in your instance’s `mods` folder. Equip an Elytra and pack plain rockets without explosion effects. The interface follows your game language and supports English and Simplified Chinese.
+Install [Fabric](https://fabricmc.net/use/installer/) for your Minecraft Java version. Put the matching [Elytraverse JAR](docs/developer/build.md) and [Fabric API](https://modrinth.com/mod/fabric-api) in your instance’s `mods` folder. Pack an Elytra and plain rockets without explosion effects. Elytraverse can equip the wings at takeoff and switch back to your chestplate after landing. The interface follows your game language and supports English and Simplified Chinese.
 
 | | Default controls |
 | --- | --- |

@@ -68,6 +68,10 @@ public final class FlightSmoke implements FabricClientGameTest {
                                 key.setKey(key.getDefaultKey());
                         KeyMapping.resetMapping();
                     });
+            if (Boolean.getBoolean("elytraverse.equipment")) {
+                OutfitChecks.run(ctx, world);
+                return;
+            }
             if (Boolean.getBoolean("elytraverse.surfaces")) {
                 surfaces(ctx, world);
                 return;

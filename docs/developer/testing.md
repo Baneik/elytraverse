@@ -37,6 +37,8 @@
 
 用 `-PflightTest -PflightCaverns -PflightSeed=95402 -PflightCount=6` 在自然生成的地狱抽取起终点并导航。可用 `-PflightSight=5` 缩小飞行视距，或加 `-PflightDistance=352` 在另一片区域抽取落点。世界和快照只保存在测试目录。构建成功只说明测试完成，到达、备降、拒飞及空中交还需分开统计。
 
+用 `-PflightTest -PflightEquipment` 验证满背包自动穿戴与取消倒计时、空胸甲槽、飞行中挪动胸甲和烟花、重复胸甲、空槽被占用、其他模组先换装和空中接管。检查客户端与服务端物品。
+
 用 `-PflightTest -PflightRecovery` 测试目的地在视距外且头顶受阻、已加载但脚下坐标埋在方块内时的附近备降及分段回放，另测起飞后通道封闭时保留最后一枚烟花并备降、失去备用翼后的继续抵达与备降、无余量暂停，以及推进中目标失效。自然批次可传入 `'-PflightWings=8,84,82'`（PowerShell），依次配置穿戴与备用鞘翅的剩余耐久。
 
 默认回归还覆盖设置、地点管理、组合键、Esc 清空与重置、滚轮与编号选点、取消倒计时、自动切槽与恢复、起跳和落地视角、自动第三人称切换与恢复、自由观察、零延迟选点取消、创造模式重复点火、背包及暂停续飞。使用 `-PflightTest -PflightUi` 在 `platforms/fabric/mc-26.2/build/navigation/` 单独验证交互和四个方向的落地步行。若该测试目录加载了 Mod Menu 或 Xaero’s Minimap，还会验证可选入口。配合 `-PflightSeed` 时改为通过反引号键列表新增并点击自然地形目标。

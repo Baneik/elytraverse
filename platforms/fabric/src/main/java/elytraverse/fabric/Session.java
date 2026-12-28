@@ -67,6 +67,7 @@ final class Session {
     boolean requested;
     boolean recording, autoLimit;
     private RocketSupply supply;
+    private WingSupply.Outfit outfit;
     private int inventoryCount;
     private String levels = "";
     Place point;
@@ -590,7 +591,8 @@ final class Session {
     }
 
     private int durability(boolean live) {
-        return live ? WingSupply.inspect(player).durability() : wings(player);
+        var gear = WingSupply.inspect(player);
+        return live ? gear.durability() : gear.launchLife();
     }
 
     private Survey view(Target goal, int count, boolean glide, boolean live) {
@@ -927,6 +929,20 @@ final class Session {
                 stop("GEAR_CHANGED");
                 return;
             }
+            // Wait for the countdown, route and stock checks before touching the chest slot.
+            if (!airborne && !WingSupply.wearing(player)) {
+                if (unavailable() || !inventoryFree(mc)) {
+                    stop(unavailable() ? "PLAYER_CHANGED" : "INVENTORY_BUSY");
+                    return;
+                }
+                var gear = WingSupply.inspect(player);
+                outfit = gear.dress(mc);
+                log.event("equip", "source", gear.source(), "equipped", outfit != null);
+                if (outfit == null || durability(survey.live) != task.gear().durability()) {
+                    stop("WING_SWAP_FAILED");
+                    return;
+                }
+            }
             if (survey.live) cruise = launch();
             else cursor = policy.cursor();
             // Capture after the countdown, before the first command. Redirects retain this view.
@@ -978,7 +994,9 @@ final class Session {
             var spare = WingSupply.inspect(player);
             if (spare.source() >= 0) {
                 int old = wings(player);
+                var next = outfit == null ? null : outfit.replacement(player, spare.source());
                 boolean equipped = spare.equip(mc);
+                if (equipped) outfit = next;
                 log.event("wingSwap", "tick", current().tick() + 1, "source", spare.source(),
                         "from", old, "to", wings(player), "equipped", equipped);
                 if (!equipped) {
@@ -1063,7 +1081,12 @@ final class Session {
             return;
         }
         if (camera != null && actual.gliding()) camera.gliding(mc);
-        if (standing()) releaseCamera(true);
+        if (standing()) {
+            releaseCamera(true);
+            // Let the server process the exchange during the settlement window,
+            // well before an optional disconnect on the last stable tick.
+            if (outfit != null && inventoryFree(mc)) restoreEquipment();
+        }
         if (frame.result() == Replay.Result.SUCCESS && stable >= 20) {
             stop(diverting() ? "DIVERTED" : "SUCCESS");
             return;
@@ -1237,6 +1260,14 @@ final class Session {
         };
     }
 
+    private void restoreEquipment() {
+        if (supply != null) log.event("restoreSlot", "restored", supply.restore(player.getInventory()));
+        if (outfit != null) {
+            log.event("restoreChest", "restored", outfit.restore(mc));
+            outfit = null;
+        }
+    }
+
     void close(String reason) {
         if (pending != null) pending.cancel(true);
         if (log == null) return;
@@ -1247,8 +1278,11 @@ final class Session {
             GlideWatch.remember(player, player.tickCount + Math.max(until, f.boostLeft()));
         }
         boolean arrived = reason.equals("SUCCESS") || reason.equals("ARRIVED");
-        if (supply != null && valid() && (arrived || reason.equals("DIVERTED")) && player.onGround())
-            log.event("restoreSlot", "restored", supply.restore(player.getInventory()));
+        // A ground refusal can follow an exchange if the world changed
+        // during the countdown. Never remove wings during an airborne handover.
+        if (valid() && player.onGround() && (arrived || reason.equals("DIVERTED")
+                || outfit != null && (!flying() || current().mode() == Mode.GROUND)))
+            restoreEquipment();
         if (reason.equals("DAMAGE") && valid()) {
             // Health and damage events can arrive separately. This is a hint,
             // never evidence that would justify ignoring a health decrease.

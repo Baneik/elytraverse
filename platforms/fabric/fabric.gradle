@@ -196,6 +196,7 @@ if (flightTest) {
             vmArg '-Delytraverse.count=' + Integer.parseInt((project.findProperty('flightCount') ?: '0').toString())
             vmArg '-Delytraverse.first=' + Integer.parseInt((project.findProperty('flightFirst') ?: '0').toString())
         }
+        if (project.hasProperty('flightEquipment')) vmArg '-Delytraverse.equipment=true'
         if (project.hasProperty('flightRecovery')) vmArg '-Delytraverse.recovery=true'
         if (project.hasProperty('flightCaverns') || project.hasProperty('flightSight'))
             vmArg '-Delytraverse.sight=' + Integer.parseInt((project.findProperty('flightSight') ?: '12').toString())

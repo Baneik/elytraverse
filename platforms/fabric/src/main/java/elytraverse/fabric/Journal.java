@@ -233,7 +233,7 @@ final class Journal {
         if (event.equals("start")) summary.put("started", true);
         boolean retain = switch (event) {
             case "target", "plan", "redirect", "resume", "continue", "invalidation", "exception",
-                    "velocityDrift", "diversion", "nearby", "support", "refused", "wingSwap", "cruise",
+                    "velocityDrift", "diversion", "nearby", "support", "refused", "equip", "wingSwap", "restoreChest", "cruise",
                     "disconnectOnDiversion", "damage" -> true;
             default -> false;
         };

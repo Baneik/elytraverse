@@ -152,6 +152,7 @@ final class RocketSupply {
                 || !ItemStack.matches(inventory.getItem(GameData.selected(inventory)), switched.expected)
                 || !ItemStack.matches(inventory.getItem(returnSlot), held)) return false;
         GameData.select(inventory, returnSlot);
+        switched = null;
         return true;
     }
 
