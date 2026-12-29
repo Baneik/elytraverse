@@ -51,6 +51,7 @@ final class Corridor {
     static final int FINE = 4;
     static final int CORNER_STEP = 3;
     private static final int REFRESH = 40;
+    private static final int FRONTIER_WIDTH = 64;
 
     static Corridor escape(Terrain map, Vec p, Vec goal, int stride) {
         // Sample low launch layers on separate grids. The last pass centers
@@ -478,6 +479,10 @@ final class Corridor {
             // missed on the outbound search. Only geometry runs backwards.
             var a = reverse ? aim : start;
             var b = reverse ? start : aim;
+            // The frontier is a strip, not a particular column. A parallel
+            // passage can leave the loaded area far to the side of the bearing.
+            var axis = b.add(a.scale(-1));
+            var forward = partial ? axis.scale(1 / axis.horizontal()).withY(0) : Vec.ZERO;
             var queue = new PriorityQueue<Node>(Comparator.comparingDouble(Node::key));
             var best = new HashMap<Vec, Node>();
             var penalties = new HashMap<Vec, Integer>();
@@ -498,7 +503,8 @@ final class Corridor {
                         return shorten(node, p.withY(p.y() + (gentle ? 24 : 12)));
                     }
                 }
-                if (partial && gap.horizontal() < 13) return shorten(node.parent, p);
+                if (partial && gap.horizontal() < FRONTIER_WIDTH && along(gap, forward) < 13)
+                    return shorten(node.parent, p);
                 if (!ascent && !partial && length(gap) < 15 && line(p, b, 0)) {
                     var guide = shorten(node, b);
                     return reverse ? new Corridor(guide.path.reversed(), end) : guide;
@@ -527,14 +533,23 @@ final class Corridor {
                             // For an exit any loaded surface column will do. Gain
                             // altitude even if the passage initially goes backwards.
                             var delta = b.add(q.scale(-1));
+                            // Charge mostly for the distance to the strip. A
+                            // small radial cost still favors a centered exit.
+                            double estimate = partial
+                                    ? hypot(max(0, along(delta, forward)), delta.y()) + .1 * delta.horizontal()
+                                    : length(delta);
                             double key = cost + (ascent ? -3 * q.y() + .4 * delta.horizontal()
-                                    : 1.55 * length(delta));
+                                    : 1.55 * estimate);
                             var next = new Node(q, cost, node, key);
                             best.put(q, next);
                             queue.add(next);
                         }
             }
             return null;
+        }
+
+        private static double along(Vec gap, Vec forward) {
+            return gap.x() * forward.x() + gap.z() * forward.z();
         }
     }
 }
