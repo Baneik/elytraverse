@@ -684,6 +684,9 @@ final class CruiseChecks {
         LayeredBrakeChecks.check();
         ShaftGlideChecks.check();
         VisibleExitChecks.check();
+        MazeChecks.check();
+        MazeRouteChecks.check();
+        MazeFlightChecks.check();
         StalledExplorationChecks.check();
         PassageStudy.check();
         ApproachStudy.check();

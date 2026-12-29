@@ -179,7 +179,7 @@ final class Session {
                 "predicted", predicted.size(), "offered", hints.size(),
                 "retriedWithoutHints", !hints.isEmpty() && result.pilot().suggestions().isEmpty(),
                 "trial", result.pilot().passageStatus(),
-                "visibleExit", result.pilot().triedVisibleExit());
+                "visibleExit", result.pilot().triedVisibleExit(), "mazeLeg", result.pilot().mazeLeg());
         return result;
     }
 
@@ -488,6 +488,8 @@ final class Session {
                     cruise.passageStatus(),
                     "exploration",
                     cruise.explorationPhase(),
+                    "mazeLeg",
+                    cruise.mazeLeg(),
                     "climbY",
                     cruise.climbY(),
                     "via",
