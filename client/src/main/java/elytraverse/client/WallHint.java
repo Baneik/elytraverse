@@ -24,8 +24,12 @@ public record WallHint(Cell first, Cell last, int blocks) {
     }
 
     public static WallHint find(Vec feet, Vec goal, Function<Cell, Material> read) {
-        if (feet.y() != floor(feet.y())) return null;
-        var origin = new Cell((int) floor(feet.x()), (int) feet.y(), (int) floor(feet.z()));
+        // Leave room for the local survey inside Terrain.Cell's coordinate bounds.
+        if (abs(feet.x()) > 30_000_000 || abs(feet.y()) > 30_000_000 || abs(feet.z()) > 30_000_000)
+            return null;
+        double support = rint(feet.y());
+        if (!FlightMonitor.atLandingHeight(feet.y(), support)) return null;
+        var origin = new Cell((int) floor(feet.x()), (int) support, (int) floor(feet.z()));
         var view = new View(read);
         if (!view.stand(origin)) return null;
         // Finish the flood first so a pillar with an easy walk around it
@@ -55,7 +59,7 @@ public record WallHint(Cell first, Cell last, int blocks) {
                 int blocks = 0;
                 for (int i = 1; i <= LENGTH + 1; i++) {
                     var q = step(p, dir, i);
-                    int cost = view.cost(q, dir);
+                    int cost = view.cost(q);
                     if (cost < 0) break;
                     if (cost > 0) {
                         blocks += cost;
@@ -89,19 +93,22 @@ public record WallHint(Cell first, Cell last, int blocks) {
         }
 
         private boolean stand(Cell c) {
-            return at(c, -1) == Material.ROCK && at(c, 0) == Material.AIR && at(c, 1) == Material.AIR;
+            return at(c, 0) == Material.AIR && at(c, 1) == Material.AIR && cost(c) == 0;
         }
 
-        private int cost(Cell c, int dir) {
+        // The player also stands at the entrance and walks clear of the exit.
+        // Check their surroundings as strictly as the cells being excavated.
+        private int cost(Cell c) {
             if (at(c, -1) != Material.ROCK) return -1;
+            // A short air gap leaves the walkway exposed to the block above it.
+            if (at(c, 2) == Material.AIR && at(c, 3) == Material.OTHER) return -1;
             int blocks = 0;
             for (int y = 0; y <= 2; y++) {
                 var material = at(c, y);
-                // A strict allowlist also rejects waterlogged neighbors,
-                // unknown chunks, falling blocks and unbreakable material.
-                if (material == Material.OTHER
-                        || at(step(c, (dir + 1) % 4, 1), y) == Material.OTHER
-                        || at(step(c, (dir + 3) % 4, 1), y) == Material.OTHER) return -1;
+                if (material == Material.OTHER) return -1;
+                for (int dir = 0; dir < 4; dir++) {
+                    if (at(step(c, dir, 1), y) == Material.OTHER) return -1;
+                }
                 if (y < 2 && material == Material.ROCK) blocks++;
             }
             return blocks;

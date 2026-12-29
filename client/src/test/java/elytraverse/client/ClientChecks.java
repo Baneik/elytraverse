@@ -181,6 +181,7 @@ public final class ClientChecks {
     public static void main(String... args) throws Exception {
         routeCache();
         wallHints();
+        WallHazardChecks.run();
         FlightLogChecks.run();
         launchRecheck();
         nearbyGlide();
