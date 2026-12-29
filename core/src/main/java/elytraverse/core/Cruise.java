@@ -1169,6 +1169,16 @@ public final class Cruise {
                 var next = tryBridge(new Bridge(straight, corner, exit), horizon);
                 if (next != null) return next;
             }
+
+            // A blocked reversal can still have a parallel return lane.
+            // Shift sideways for one impulse, then follow the return bearing.
+            var reverse = new Control(1, look(heading + PI, 0), Set.of());
+            for (int side : new int[] {1, -1}) {
+                if (steps + horizon * (BURN_SPREAD + 2) > SEARCH_LIMIT) break;
+                var across = new Control(1, look(heading + side * PI / 2, 0), Set.of());
+                var next = tryBridge(new Bridge(across, frame.tick() + 1, reverse), horizon);
+                if (next != null) return next;
+            }
         }
         return failed("COAST_BLOCKED", null);
     }

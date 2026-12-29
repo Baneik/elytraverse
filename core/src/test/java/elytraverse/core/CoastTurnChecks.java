@@ -47,6 +47,14 @@ final class CoastTurnChecks {
                 && c.y() >= 64 && c.y() < 75 ? Block.AIR : WALL;
     }
 
+    // Only the adjacent lane extends backward. A direct reversal
+    // would hit the wall behind the glider.
+    private static Block hairpin(Cell c, int side) {
+        int x = c.x() * side;
+        return x >= 0 && x <= 3 && c.z() <= 4 && (x > 0 || c.z() >= 0)
+                && c.y() >= 64 && c.y() < 75 ? Block.AIR : WALL;
+    }
+
     private static void coast(Scenario task, Terrain map, int side, int burn) {
         var pilot = new Cruise(task, map, 1);
         int remaining = task.gear().boostTicks();
@@ -72,11 +80,13 @@ final class CoastTurnChecks {
         for (int side : new int[] {1, -1}) {
             var front = new Terrain(TASK.known(), c -> bend(c, side));
             var rear = new Terrain(RETREAT.known(), c -> behind(c, side));
+            var reverse = new Terrain(RETREAT.known(), c -> hairpin(c, side));
             var offset = new Terrain(RETREAT.known(), c -> diagonal(c, side));
             for (int burn = 0; burn <= 11; burn++) coast(TASK, front, side, burn);
             for (int burn = 12; burn <= 23; burn++) {
                 coast(RETREAT, rear, side, burn);
                 coast(RETREAT, offset, side, burn);
+                coast(RETREAT, reverse, side, burn);
             }
         }
 
