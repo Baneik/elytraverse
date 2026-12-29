@@ -673,6 +673,10 @@ final class CruiseChecks {
         ExplorationChecks.check();
         BranchChecks.check();
         CorridorTurnChecks.check();
+        SweptClearanceChecks.check();
+        BurnContinuationChecks.check();
+        ForwardBoostChecks.check();
+        NarrowPassageChecks.check();
         CoastChecks.check();
         RecoveryLandingChecks.check();
         PassageStudy.check();

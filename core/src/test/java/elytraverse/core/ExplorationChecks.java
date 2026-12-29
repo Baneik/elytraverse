@@ -81,8 +81,26 @@ final class ExplorationChecks {
     }
 
     private static void repeat() {
-        require(CruiseAudit.passages("# passage 0.5 70 0.5 52 75 85\n").equals(
-                List.of(new Cruise.Passage(new Vec(.5, 70, .5), new Vec(52, 75, 85)))), "audit passage");
+        var source = """
+                # passage 0.5 70 0.5 52 75 85
+                # rolling 38 52 75 85 60 75 150
+                # rolling 38 60 75 150 53 70 245
+                # rolling 90 53 70 245 30 70 320
+                """;
+        require(CruiseAudit.passages(source).equals(
+                List.of(new Cruise.Passage(new Vec(.5, 70, .5), new Vec(52, 75, 85)))), "audit departure");
+        var rolling = CruiseAudit.rolling(source);
+        require(rolling.keySet().equals(Set.of(38, 90)) && rolling.get(38).size() == 2
+                && rolling.get(38).getLast().to().equals(rolling.get(90).getFirst().from()),
+                "keep later hints in decision order");
+        for (var invalid : List.of("# rolling 0 52 75 85 60 75 150", source.repeat(2))) {
+            try {
+                CruiseAudit.rolling(invalid);
+                throw new AssertionError("invalid rolling hints accepted");
+            } catch (IllegalArgumentException expected) {
+                // Tick zero is reserved for departure. Each decision has its own cap.
+            }
+        }
         var fork = new Fork(420, 260, 56, false);
         var task = fork.task(8);
         var learned = new ArrayList<Cruise.Passage>();

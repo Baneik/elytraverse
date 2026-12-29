@@ -311,13 +311,13 @@ final class Corridor {
         return new Search(map, End.DETOUR).through(start, goal, bottom, top);
     }
 
-    enum Frontier { CENTER, NARROW, SIDE }
+    enum Frontier { CENTER, NARROW, SIDE, REFINED }
 
     // Seek an open point near the forward edge of the loaded region. No
     // height or support is inferred for the destination outside this view.
     static Corridor extend(Terrain map, Vec p, Vec goal, boolean ground,
             boolean finalVisible, Frontier mode) {
-        boolean narrow = mode == Frontier.NARROW;
+        boolean narrow = mode == Frontier.NARROW || mode == Frontier.REFINED;
         var start = ground ? p.withY(p.y() + 2.5) : p;
         if (finalVisible) return new Search(map, End.LANDING).find(start, goal, false, 0);
         var delta = goal.add(p.scale(-1));
@@ -337,6 +337,15 @@ final class Corridor {
         // wider passage. In flight retain narrow alternatives for recovery.
         var search = new Search(map, End.FRONTIER);
         search.lateral = mode == Frontier.SIDE;
+        if (mode == Frontier.REFINED) {
+            // A half-block feet height puts the head in the cell above.
+            // Center the gliding body in a voxel and change the lattice
+            // spacing to reach openings between the original five-block rows.
+            var center = new Vec(floor(start.x()) + .5, floor(start.y()) + (1 - Terrain.GLIDING) / 2,
+                    floor(start.z()) + .5);
+            search.swept = true;
+            return search.find(center, toward, false, 0, FINE);
+        }
         return search.find(start, toward, false, ground && !narrow ? 1 : 0);
     }
 
@@ -400,7 +409,7 @@ final class Corridor {
         private final Terrain map;
         private final End end;
         private final boolean gentle;
-        private boolean lateral;
+        private boolean lateral, swept;
         private int remaining = 65_000;
 
         Search(Terrain map, End end) {
@@ -431,7 +440,11 @@ final class Corridor {
                 var p = a.add(d.scale((double) i / n));
                 if (!clear(p) || margin > 0 && !wide(p, margin)) return false;
             }
-            return true;
+            if (!swept) return true;
+            // Charge the second pass to this search, including shortcuts:
+            // smoothing must not reintroduce a corner the body cannot clear.
+            remaining -= n;
+            return remaining >= 0 && passage(a, b);
         }
 
         // Look for an aperture on each face of the partition. The two need

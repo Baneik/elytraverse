@@ -24,17 +24,31 @@ public final class CruiseAudit {
     private static final Pattern FLOOR = Pattern.compile("(?m)^\\h*#\\h*cycle-floor\\b(.*)$");
     private static final Pattern HEIGHTS = Pattern.compile("(?m)^\\h*#\\h*heights\\b(.*)$");
     private static final Pattern PASSAGE = Pattern.compile("(?m)^\\h*#\\h*passage\\b(.*)$");
+    private static final Pattern ROLLING = Pattern.compile("(?m)^\\h*#\\h*rolling\\b(.*)$");
 
     static List<Cruise.Passage> passages(String source) {
-        var match = PASSAGE.matcher(source);
-        var hints = new ArrayList<Cruise.Passage>();
+        return passages(source, PASSAGE).getOrDefault(0, List.of());
+    }
+
+    // Replay asynchronous results at their original decision, never at departure.
+    static Map<Integer, List<Cruise.Passage>> rolling(String source) {
+        return passages(source, ROLLING);
+    }
+
+    private static Map<Integer, List<Cruise.Passage>> passages(String source, Pattern pattern) {
+        var match = pattern.matcher(source);
+        var byTick = new HashMap<Integer, List<Cruise.Passage>>();
+        int offset = pattern == PASSAGE ? 0 : 1;
         while (match.find()) {
             String[] fields = match.group(1).strip().split("\\h+");
-            if (fields.length != 6 || hints.size() >= Cruise.MAX_PASSAGES)
+            if (fields.length != 6 + offset) throw new IllegalArgumentException("invalid passage");
+            int tick = offset == 0 ? 0 : Integer.parseInt(fields[0]);
+            var hints = byTick.computeIfAbsent(tick, ignored -> new ArrayList<>());
+            if (tick < offset || hints.size() >= Cruise.MAX_PASSAGES)
                 throw new IllegalArgumentException("invalid passage");
-            hints.add(new Cruise.Passage(point(fields, 0), point(fields, 3)));
+            hints.add(new Cruise.Passage(point(fields, offset), point(fields, 3 + offset)));
         }
-        return hints;
+        return byTick;
     }
 
     private static Vec point(String[] fields, int i) {
@@ -99,15 +113,15 @@ public final class CruiseAudit {
 
     public static Replay.Frame check(String source, int fallbackTier) {
         return check(Scenario.parse(source), levels(source), fallbackTier, floor(source), Heights.parse(source),
-                passages(source));
+                passages(source), rolling(source));
     }
 
     public static Replay.Frame check(Scenario input, int tier) {
-        return check(input, null, tier, null, null, List.of());
+        return check(input, null, tier, null, null, List.of(), Map.of());
     }
 
     private static Replay.Frame check(Scenario input, String levels, int tier, Integer floor,
-            Heights heights, List<Cruise.Passage> hints) {
+            Heights heights, List<Cruise.Passage> hints, Map<Integer, List<Cruise.Passage>> updates) {
         var task =
                 new Scenario(
                         input.known(),
@@ -141,6 +155,8 @@ public final class CruiseAudit {
             int tick = real.tick() + 1;
             if (heights != null) heights.tick = tick == 1 ? 0 : tick;
             reveal(input, tick, cells);
+            var incoming = updates.get(tick);
+            if (incoming != null) pilot.offerPassages(incoming);
             var choice = pilot.decideLive(false, Diversion.recordedAlternate(task));
             if (choice.command() == null && !pilot.recovering() && pilot.awaitingCoast()
                     && pilot.frame().mode() == Scenario.Mode.GLIDE)

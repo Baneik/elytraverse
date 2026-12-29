@@ -20,6 +20,8 @@ public final class Cruise {
     private Next current;
     private Replay.Frame frame;
     private int ignitionHoldUntil;
+    private int slowCoast;
+    private String boostProbe;
     private int lateTicks;
     private boolean recovering;
     private static final int MAX_ONSET_DELAY = 10;
@@ -70,6 +72,8 @@ public final class Cruise {
     private int reused;
     private Next nominal, alternative;
     private int steps;
+    private double checkedProgress;
+    private BurnGuide burnGuide;
     private Replay.Frame fault;
     private boolean seen, deferred, extended, turnRoom, wideTurn;
     private Proximity proximity;
@@ -264,6 +268,31 @@ public final class Cruise {
 
     public List<Passage> suggestions() {
         return hints;
+    }
+
+    // Hints are queued for a normal corridor refresh. An asynchronous result
+    // never interrupts an escape, a committed return or a visible approach.
+    public boolean acceptsPassages() {
+        return extending && !recovering && !exploring() && frame.mode() == Mode.GLIDE
+                && corridor != null && corridor.frontier() && arrival.isEmpty()
+                && task.target().distance(frame.position()) > Corridor.RANGE && remainingRockets(frame) >= 3;
+    }
+
+    public void offerPassages(List<Passage> passages) {
+        if (!acceptsPassages() || passages.isEmpty() || passages.size() > MAX_PASSAGES)
+            throw new IllegalArgumentException("invalid rolling hints");
+        hints = List.copyOf(passages);
+        nextHint = 0;
+    }
+
+    private String passageStatus;
+
+    public String passageStatus() {
+        return passageStatus;
+    }
+
+    public String boostProbe() {
+        return boostProbe;
     }
 
     public boolean triedSuggestion() {
@@ -837,13 +866,15 @@ public final class Cruise {
                 && y > goal.y()
                 && nearObstacle(
                                 new Vec(goal.x() - radius, y, goal.z() - radius),
-                                new Vec(goal.x() + radius, y, goal.z() + radius))
+                                new Vec(goal.x() + radius, y, goal.z() + radius),
+                                false)
                         == Proximity.CLEAR;
     }
 
-    // The expanded box contains both the segment and all axis-ordered substeps.
-    // Its corners may overestimate proximity. Only the exact replay can reject a move.
-    private Proximity nearObstacle(Vec a, Vec b) {
+    // Keep the whole box for turn room and alternate maneuvers. On a
+    // checked forward burn, a box corner can trigger a full reversal on
+    // a descent even when the expanded sweep clears it.
+    private Proximity nearObstacle(Vec a, Vec b, boolean sweep) {
         double width = Terrain.HALF_WIDTH + MARGIN;
         int x0 = (int) floor(min(a.x(), b.x()) - width);
         int z0 = (int) floor(min(a.z(), b.z()) - width);
@@ -854,11 +885,30 @@ public final class Cruise {
         for (int x = x0; x < x1; x++)
             for (int z = z0; z < z1; z++)
                 for (int y = y0; y < y1; y++)
-                    if (map.at(x, y, z).shape() != Terrain.Shape.AIR)
+                    if ((!sweep || sweepsMargin(a, b, x, y, z))
+                            && map.at(x, y, z).shape() != Terrain.Shape.AIR)
                         return y >= max(a.y(), b.y()) + Terrain.GLIDING
                                 ? Proximity.ABOVE
                                 : Proximity.OTHER;
         return Proximity.CLEAR;
+    }
+
+    static boolean sweepsMargin(Vec a, Vec b, int x, int y, int z) {
+        double r = Terrain.HALF_WIDTH + MARGIN;
+        var xs = Terrain.Span.inside(a.x(), b.x() - a.x(), x - r, x + 1 + r);
+        var ys = Terrain.Span.inside(a.y(), b.y() - a.y(), y - Terrain.GLIDING - MARGIN, y + 1 + MARGIN);
+        var zs = Terrain.Span.inside(a.z(), b.z() - a.z(), z - r, z + 1 + r);
+        if (!xs.crossesTick() || !ys.crossesTick() || !zs.crossesTick()) return false;
+        if (xs.intersect(ys).intersect(zs).crossesTick()) return true;
+
+        // Match Terrain.motion: Y first, then the larger horizontal displacement.
+        // Each moving axis spans the cell. Test the other axes at their fixed
+        // start (t=0) or end (t=1) coordinates for each substep.
+        if (xs.start() < 0 && zs.start() < 0) return true;
+        if (ys.end() <= 1) return false;
+        return abs(b.x() - a.x()) >= abs(b.z() - a.z())
+                ? zs.start() < 0 || xs.end() > 1
+                : xs.start() < 0 || zs.end() > 1;
     }
 
     // The same command must work with the first impulse either on the
@@ -872,13 +922,14 @@ public final class Cruise {
             double climbPitch,
             Control first,
             List<Replay.Frame> preview) {
+        if (state == current) checkedProgress = Double.POSITIVE_INFINITY;
         // After an observed delay restart the full powered horizon from the
         // actual coasting state. Never assume part of the burn has elapsed.
         if (lateTicks > 0 && state == current)
             horizon = max(horizon, minimumBurn(frame.requested() - 1) + BURN_SPREAD + CLEARANCE_TICKS);
         // A short correction rejoins the guide. A truncated vertical escape
         // must level off or guidance may climb into the same obstruction.
-        int follow = duration < HORIZON && alt > ADJUST ? LEVEL : 0;
+        int follow = duration < HORIZON && alt == VERTICAL ? LEVEL : 0;
         for (int i = state.frame.tick() - frame.tick(); i < horizon; i++) {
             var f = state.frame;
             if (f.result() == Replay.Result.SUCCESS) return true;
@@ -916,7 +967,8 @@ public final class Cruise {
                     && arrival.isEmpty()
                     && !first.actions().contains(IGNITE)
                     && task.target().distance(f.position()) > APPROACH_RADIUS)
-                proximity = nearObstacle(f.position(), state.frame.position());
+                proximity = nearObstacle(f.position(), state.frame.position(),
+                        extending && alt == 0 && burnGuide != null);
             // A delayed removal can add another impulse to this turn.
             // Check nearby clearance on that branch without committing it
             // to the same maneuver for the entire nominal horizon.
@@ -924,6 +976,13 @@ public final class Cruise {
                     && !check(possibleImpulse(state), CLEARANCE_TICKS, alt, duration, climbPitch, first, null))
                 return false;
             if (preview != null) preview.add(state.frame);
+        }
+        // Measure the least advance across all onset and burnout branches,
+        // excluding the shorter, one-extra-impulse clearance probe.
+        if (!trial && !predicting && horizon >= HORIZON) {
+            var target = task.target();
+            checkedProgress = min(checkedProgress,
+                    target.distance(frame.position()) - target.distance(state.frame.position()));
         }
         return true;
     }
@@ -1139,14 +1198,14 @@ public final class Cruise {
         if (startDistance <= Corridor.RANGE || frame.boostLeft() <= 0 || corridor == null
                 || !corridor.frontier() || exploring() || !arrival.isEmpty() || trial || predicting
                 || !following(frame.position(), task.target().distance(frame.position()))) return escape;
-        double yaw = frame.look().yaw();
-        if (abs(IEEEremainder(escape.command.look().yaw() - yaw, 360)) < 120) return escape;
+        var sight = Physics.prepare(frame.look()).sight();
+        if (Guidance.dot(sight, Physics.prepare(escape.command.look()).sight()) > -.5) return escape;
 
         // A close pass has already passed every physical check. Do not
         // turn around solely to gain the extra clearance margin.
-        if (fallback != null && abs(IEEEremainder(fallback.command.look().yaw() - yaw, 360)) <= 60)
+        if (fallback != null && Guidance.dot(sight, Physics.prepare(fallback.command.look()).sight()) >= .5)
             return fallback;
-        var first = new Control(1, new Physics.Look(yaw, 0), Set.of());
+        var first = new Control(1, new Physics.Look(frame.look().yaw(), 0), Set.of());
         limit = min(limit, steps + CLEARANCE_LIMIT);
         for (int alt : new int[] {LEVEL, BRAKE + 3, BRAKE + 4}) {
             if (steps >= limit) break;
@@ -1160,6 +1219,131 @@ public final class Cruise {
                 return new Candidate(first, preview ? List.copyOf(path) : List.of(), nominal, alternative, false, false);
         }
         return escape;
+    }
+
+    // A late collision on the guide can make the first clear climb look
+    // necessary. Compare equal horizons, then prove the level alternative
+    // can rejoin guidance through the rest of this burn before switching.
+    private Candidate levelBeforeClimb(Candidate climb, Replay.Frame blocked, int limit, boolean preview) {
+        if (blocked == null || blocked.result() != Replay.Result.BLOCKED
+                || blocked.tick() - frame.tick() <= HORIZON * 2 / 3
+                || frame.boostLeft() <= HORIZON || !rollingBurn() || !corridor.frontier()
+                || !Double.isFinite(checkedProgress)) return climb;
+        int horizon = frame.boostLeft() + CLEARANCE_TICKS;
+        if (steps + (HORIZON + horizon) * (BURN_SPREAD + 2) > limit) return climb;
+        double progress = checkedProgress;
+        var previousFault = fault;
+        boolean contact = contactAhead;
+        var cmd = guide(frame, Power.COAST, LEVEL, MANEUVER_PITCH, ridge);
+        var path = preview ? new ArrayList<Replay.Frame>() : null;
+        if (preview) path.add(frame);
+        nominal = alternative = null;
+        contactAhead = extended = false;
+        if (check(current, HORIZON, LEVEL, HORIZON, MANEUVER_PITCH, cmd, null)
+                && proximity == Proximity.CLEAR && !contactAhead && Double.isFinite(checkedProgress)
+                && checkedProgress >= max(HORIZON * .5, progress + 4)
+                && check(current, horizon, LEVEL, HORIZON, MANEUVER_PITCH, cmd, path)
+                && proximity == Proximity.CLEAR && !contactAhead && nominal.frame.impact() == null
+                && Double.isFinite(checkedProgress) && checkedProgress >= horizon * .5)
+            return new Candidate(cmd, preview ? List.copyOf(path) : List.of(),
+                    nominal, alternative, false, false);
+        checkedProgress = progress;
+        fault = previousFault;
+        contactAhead = contact;
+        return climb;
+    }
+
+    // Retain steering, never a collision verdict or a future request. The
+    // corridor cursor otherwise advances past a bend on every observation.
+    private record BurnGuide(Corridor route, int maneuver, int release, int expiry) {}
+
+    private boolean rollingBurn() {
+        return !trial && !predicting && !recovering && extending && corridor != null
+                && !layered && !exploring() && endurance == null && arrival.isEmpty()
+                && frame.mode() == Mode.GLIDE && lateTicks == 0
+                && task.target().distance(frame.position()) > CRUISE_DISTANCE;
+    }
+
+    private void rememberBurn(int alt, int horizon) {
+        burnGuide = null;
+        // A retreat may be the only safe ignition. Do not commit the next
+        // impulse to a retreat or carry a one-off extended escape forward.
+        if (!rollingBurn() || extended || alt == VERTICAL || !hasReserve(frame)
+                || !Double.isFinite(checkedProgress) || checkedProgress < horizon * .5) return;
+        int length = alt <= ADJUST ? HORIZON / 3 : HORIZON;
+        burnGuide = new BurnGuide(corridor.copy(), alt, frame.tick() + length, frame.tick() + horizon);
+    }
+
+    private Candidate continueBurn(Candidate fresh, double progress, int limit, boolean preview) {
+        var plan = burnGuide;
+        if (plan == null) return fresh;
+        burnGuide = null;
+        if (!rollingBurn() || frame.tick() >= plan.expiry
+                || !frame.awaitingThrust() && frame.boostLeft() == 0) return fresh;
+        // Within one powered lookahead of the approach, gaining horizontal
+        // range can strand us on the wrong floor. Prefer a fresh safe entry.
+        if (seen && fresh != null && task.target().distance(frame.position())
+                <= CRUISE_DISTANCE + HORIZON * BOOST_SPEED) return fresh;
+        var route = corridor;
+        try {
+            corridor = plan.route;
+            int left = plan.release - frame.tick();
+            int alt = left > 0 ? plan.maneuver : 0;
+            var cmd = guide(frame, Power.COAST, alt, MANEUVER_PITCH, ridge);
+            if (fresh != null && cmd.equals(fresh.command)) {
+                burnGuide = plan;
+                return fresh;
+            }
+            // Both proposals use the same rolling horizon and the same
+            // observations. Leave the normal search its full escape budget.
+            if (steps + HORIZON * (BURN_SPREAD + 2) > limit) return fresh;
+            nominal = alternative = null;
+            extended = false;
+            proximity = Proximity.CLEAR;
+            var path = preview ? new ArrayList<Replay.Frame>() : null;
+            if (preview) path.add(frame);
+            if (!check(current, HORIZON, alt, left > 0 ? left : HORIZON, MANEUVER_PITCH, cmd, path)
+                    || nominal.frame.impact() != null || !Double.isFinite(checkedProgress)
+                    || checkedProgress < max(HORIZON * .5, progress + 2)) return fresh;
+            burnGuide = plan;
+            return new Candidate(cmd, preview ? List.copyOf(path) : List.of(),
+                    nominal, alternative, false, false);
+        } finally {
+            corridor = route;
+        }
+    }
+
+    // Keep a verified glide in hand. A sustained loss of speed justifies
+    // checking a few forward starts before the glide itself becomes unsafe.
+    private Candidate forwardBoost(Candidate glide, int limit, boolean preview, boolean triedDirect) {
+        if (slowCoast < 12 || slowCoast % 6 != 0 || !rollingBurn() || !acceptsPassages()
+                || !following(frame.position(), task.target().distance(frame.position()))) return glide;
+        int horizon = minimumBurn(frame.requested()) + BURN_SPREAD + CLEARANCE_TICKS;
+        boolean contact = contactAhead;
+        var previousFault = fault;
+        boostProbe = "COAST";
+        for (int alt : new int[] {0, LEVEL, ADJUST - 1, ADJUST - 2, ADJUST - 3}) {
+            if (alt == 0 && triedDirect) continue;
+            if (steps >= limit) break;
+            var cmd = guide(frame, Power.BOOST, alt, MANEUVER_PITCH, ridge);
+            if (!cmd.actions().contains(IGNITE)) continue;
+            nominal = alternative = null;
+            extended = contactAhead = false;
+            proximity = Proximity.CLEAR;
+            var points = preview ? new ArrayList<Replay.Frame>() : null;
+            if (preview) points.add(frame);
+            int duration = alt <= ADJUST ? HORIZON / 3 : HORIZON;
+            if (!check(current, horizon, alt, duration, MANEUVER_PITCH, cmd, points)
+                    || steps > limit || contactAhead || nominal.frame.impact() != null
+                    || !Double.isFinite(checkedProgress) || checkedProgress < .7 * horizon) continue;
+            rememberBurn(alt, horizon);
+            boostProbe = "FORWARD";
+            return new Candidate(cmd, preview ? List.copyOf(points) : List.of(),
+                    nominal, alternative, false, false);
+        }
+        fault = previousFault;
+        contactAhead = contact;
+        return glide;
     }
 
     private Decision accept(Candidate c) {
@@ -1726,6 +1910,8 @@ public final class Cruise {
     }
 
     public Decision decide(boolean preview, boolean wholeRoute) {
+        passageStatus = null;
+        boostProbe = null;
         seekAlternate = contactAhead = false;
         var d = select(preview, wholeRoute);
         return trial || wholeRoute ? d : monitor(d, preview);
@@ -1773,15 +1959,26 @@ public final class Cruise {
             if (Guidance.dist(p, hint.from()) > 24) continue;
             nextHint = i + 1;
             double distance = hint.to().add(p.scale(-1)).horizontal();
-            if (distance < 48 || distance > 192) return null;
+            if (distance < 48 || distance > 192) {
+                passageStatus = "RANGE";
+                continue;
+            }
             var view = map.snapshot();
             var start = ground ? p.withY(p.y() + 2.5) : p;
             var route = Corridor.waypoint(view, start, hint.to());
-            if (route == null) return null;
+            if (route == null) {
+                passageStatus = "GEOMETRY";
+                continue;
+            }
             // Only a flight trial consumes the work budget that the ordinary
             // plan might need. Invalid geometry alone warrants no retry.
             triedSuggestion = true;
-            if (!verifiedExit(view, route)) return null;
+            if (!verifiedExit(view, route)) {
+                passageStatus = steps >= TRIAL_LIMIT ? "BUDGET" : "FLIGHT";
+                if (steps >= TRIAL_LIMIT) return null;
+                continue;
+            }
+            passageStatus = "ACCEPTED";
             // Resume normal rolling refresh and release at the end of this
             // prefix, including when estimating the rest of a departure.
             return route.asFrontier();
@@ -1839,6 +2036,27 @@ public final class Cruise {
             // the rolling controller to refresh by horizontal distance.
             if (side != null && (!ground || side.openExit(view)) && verifiedExit(view, side.asWaypoint()))
                 leg = side;
+        }
+        // Only revisit the departure grid once the ordinary exits have
+        // failed. A precise centerline still needs a trial from the real start.
+        if (leg == null && live && ground && !finalVisible && steps < TRIAL_LIMIT) {
+            var view = map.snapshot();
+            var refined = Corridor.extend(view, p, goal, true, false, Corridor.Frontier.REFINED);
+            if (refined != null) {
+                // A middle burnout can leave the glider beside a slit even
+                // when both extremes pass. Retry that case with a shorter
+                // lookahead, sharing the same snapshot and trial budget.
+                for (var tracking : List.of(NORMAL, CLOSE)) {
+                    if (steps >= TRIAL_LIMIT) break;
+                    var waypoint = refined.asWaypoint().follow(tracking);
+                    if (!verifiedExit(view, waypoint)) break;
+                    if (simulate(view, waypoint, false, false, BURN_SPREAD / 2) != null
+                            && simulate(view, waypoint, false, true, BURN_SPREAD / 2 + 1) != null) {
+                        leg = refined.follow(tracking);
+                        break;
+                    }
+                }
+            }
         }
         if (live && leg != null && leg.frontier() && remainingRockets(frame) >= 3) {
             if (exploration == null) exploration = new Exploration();
@@ -2016,6 +2234,7 @@ public final class Cruise {
         boolean rising =
                 frame.mode() == Mode.GLIDE && frame.velocity().y() > 0 && arrival.isEmpty();
         Candidate fallback = null;
+        double fallbackProgress = 0;
         int limit = approachWork + SEARCH_LIMIT;
         // Once the current impulse can be the last, a turn can spend momentum
         // that no further rocket can restore. Prefer steering along the bearing.
@@ -2149,18 +2368,34 @@ public final class Cruise {
                                     deferred,
                                     extended);
                     if (proximity == Proximity.CLEAR) {
+                        if (!wholeRoute && !ignite && changePower && alt == 0 && fallback == null
+                                && slowCoast >= 12)
+                            return accept(forwardBoost(candidate, limit, preview, option > 0));
+                        if (!wholeRoute && ignite) rememberBurn(alt, horizon);
+                        if (alt == 1 && !wholeRoute && !finalVisible && !ignite && fallback == null
+                                && !refine && !extended) {
+                            var horizontal = levelBeforeClimb(candidate, first, limit, preview);
+                            if (horizontal != candidate) return accept(horizontal);
+                        }
+                        if (!wholeRoute && !ignite && burnGuide != null) {
+                            var retained = continueBurn(candidate, checkedProgress, approachWork + SEARCH_LIMIT, preview);
+                            if (retained != candidate) return accept(retained);
+                        }
                         if (ignite
                                 && changePower
                                 && !glideFirst
                                 && alt == 0
                                 && task.target().distance(frame.position()) <= APPROACH_RADIUS)
                             candidate = glideApproach(candidate, limit, preview);
-                        if (!wholeRoute && !finalVisible && !ignite)
+                        // Let a verified return to the guide end a retreat.
+                        // Holding the previous escape here can keep flying backwards.
+                        if (alt != 0 && !wholeRoute && !finalVisible && !ignite)
                             candidate = softenReversal(candidate, fallback, limit, preview);
                         return accept(candidate);
                     }
                     if (fallback == null) {
                         fallback = candidate;
+                        fallbackProgress = checkedProgress;
                         limit = min(limit, steps + CLEARANCE_LIMIT);
                     }
                     // A close pass can guide the next pitch just like a collision,
@@ -2253,6 +2488,10 @@ public final class Cruise {
                 power = ignite ? Power.COAST : Power.BOOST;
             }
         }
+        // A previous guide may still be usable after a rolling refresh.
+        // Failed probes have overwritten the last check's progress by now.
+        if (!wholeRoute && burnGuide != null)
+            fallback = continueBurn(fallback, fallbackProgress, approachWork + SEARCH_LIMIT, preview);
         if (fallback != null) return accept(fallback);
         if (covered && canIgnite(frame) && task.start().mode() == Mode.GROUND
                 && task.start().velocity().equals(Vec.ZERO))
@@ -2312,6 +2551,8 @@ public final class Cruise {
         if (next.frame.requested() > frame.requested()) brakeEarly = false;
         current = next;
         frame = next.frame;
+        slowCoast = frame.mode() == Mode.GLIDE && !frame.thrust() && !awaitingCoast()
+                && frame.velocity().horizontal() < .55 ? slowCoast + 1 : 0;
         nominal = alternative = null;
         return frame;
     }
