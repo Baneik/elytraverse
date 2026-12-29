@@ -40,7 +40,11 @@ You can’t pause a multiplayer world, so stay ready to take over. If you enable
 
 ### Beyond the horizon
 
-A saved destination can be outside render distance. Elytraverse adjusts your route as new chunks load. If the destination turns out to be obstructed or unsupported, it first looks for a landing spot close to the requested coordinates. It may still fail to find a route through complex caves.
+A saved destination can be outside render distance. Elytraverse adjusts your route as new chunks load. If the destination turns out to be obstructed or unsupported, it first looks for a landing spot close to the requested coordinates.
+
+In the Nether and in caves, Elytraverse can backtrack from a dead end and try another passage. When you take off from the ground and land at your original destination, Elytraverse remembers key points along the way. It can use them to plan new turns and rocket timings for the return trip. Changing dimensions or disconnecting clears this route history.
+
+Single-player worlds use the save’s seed automatically. If your server allows terrain prediction, enter its numeric seed under **G → Flight → World seed**. Elytraverse saves it locally by server address. Clear the field to remove it. The seed is optional and helps estimate which way to go. Flight checks still use loaded blocks. In tight spaces, Elytraverse may decline takeoff, divert or ask you to take over.
 
 Open **Flight** to set a rocket limit or enable **Long-range glide** in the Overworld. Rockets can stay in your backpack, and a spare Elytra can take over when your wings wear out. Already airborne? Wait for unpowered flight to settle and choose a destination as usual.
 
