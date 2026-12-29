@@ -13,9 +13,14 @@ import static com.mojang.blaze3d.platform.InputConstants.*;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.CameraType;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.*;
 import net.minecraft.world.item.component.Fireworks;
 import net.minecraft.world.level.GameType;
@@ -26,6 +31,13 @@ import java.nio.file.Files;
 import java.util.List;
 
 final class AirChecks {
+    private enum Trial { REDIRECT, MANUAL, SEARCH, CHAT, INVENTORY, CARRYING, QUEUED, DROP, ROTATION }
+
+    private static void clickStick(Minecraft mc) {
+        mc.gameMode.handleContainerInput(mc.player.inventoryMenu.containerId,
+                InventoryMenu.USE_ROW_SLOT_START, 0, ContainerInput.PICKUP, mc.player);
+    }
+
     private static void select(ClientGameTestContext ctx, int number) {
         var keys = ctx.getInput();
         keys.holdKey(KEY_GRAVE);
@@ -64,11 +76,14 @@ final class AirChecks {
                                         null, new Place("滑出", 0, 180, 65, 4, null)))
                             throw new AssertionError("places");
                     });
-            for (int trial = 0; trial < 5; trial++) {
-                boolean manual = trial == 1 || trial == 2;
-                boolean queued = trial == 3;
-                boolean drop = trial == 4;
-                boolean glideOnly = trial == 2 || drop;
+            for (var trial : Trial.values()) {
+                boolean manual = switch (trial) {
+                    case MANUAL, SEARCH, CHAT, INVENTORY, CARRYING -> true;
+                    default -> false;
+                };
+                boolean queued = trial == Trial.QUEUED;
+                boolean drop = trial == Trial.DROP;
+                boolean glideOnly = trial == Trial.SEARCH || drop;
                 var original = queued ? CameraType.THIRD_PERSON_FRONT : CameraType.FIRST_PERSON;
                 var flyingView = drop || queued ? original : CameraType.THIRD_PERSON_BACK;
                 ctx.runOnClient(
@@ -142,6 +157,22 @@ final class AirChecks {
                         drop ? 200 : 60);
                 var first = ctx.computeOnClient(mc -> active);
                 if (first == null) throw new AssertionError("launch " + lastResult);
+                if (trial == Trial.ROTATION) {
+                    // Change only the entity angle between samples, leaving the free-look camera alone.
+                    float yaw = ctx.computeOnClient(mc -> {
+                        mc.player.setYRot(mc.player.getYRot() + 1);
+                        return mc.player.getYRot();
+                    });
+                    ctx.waitFor(mc -> lastResult != null, 5);
+                    ctx.runOnClient(mc -> {
+                        if (active != null || !"ROTATION_CHANGED".equals(lastResult)
+                                || mc.player.getYRot() != yaw || mc.options.getCameraType() != original)
+                            throw new AssertionError("external rotation handoff " + lastResult);
+                    });
+                    FlightSmoke.verifyPause(ctx);
+                    System.out.println("AIR PASSED ROTATION");
+                    continue;
+                }
                 var path = first.log.directory;
                 var facing =
                         ctx.computeOnClient(
@@ -171,7 +202,14 @@ final class AirChecks {
                                     throw new AssertionError("glide redirect " + lastResult);
                             });
                 } else if (manual) {
-                    if (glideOnly) {
+                    if (trial == Trial.CHAT) {
+                        ctx.runOnClient(mc -> Game.open(mc, new ChatScreen("", false)));
+                        ctx.waitForScreen(ChatScreen.class);
+                    } else if (trial == Trial.INVENTORY || trial == Trial.CARRYING) {
+                        ctx.getInput().pressKey(KEY_E);
+                        ctx.waitForScreen(InventoryScreen.class);
+                        if (trial == Trial.CARRYING) ctx.runOnClient(AirChecks::clickStick);
+                    } else if (glideOnly) {
                         ctx.getInput().pressKey(KEY_GRAVE);
                         ctx.waitForScreen(NavigationScreen.class);
                         ctx.runOnClient(
@@ -187,16 +225,26 @@ final class AirChecks {
                                                     .orElseThrow());
                                 });
                     }
-                    if (!glideOnly) ctx.getInput().holdKey(KEY_S);
+                    if (trial == Trial.MANUAL) ctx.getInput().holdKey(KEY_S);
                     NavigationChecks.interrupt(ctx);
                     ctx.waitTicks(2);
-                    if (!glideOnly) ctx.getInput().releaseKey(KEY_S);
+                    if (trial == Trial.MANUAL) ctx.getInput().releaseKey(KEY_S);
                     ctx.runOnClient(
                             mc -> {
+                                if (trial == Trial.CARRYING) {
+                                    if (!(mc.gui.screen() instanceof InventoryScreen inventory)
+                                            || !mc.player.inventoryMenu.getCarried().is(Items.STICK))
+                                        throw new AssertionError("interrupted an inventory transaction");
+                                    clickStick(mc);
+                                    inventory.onClose();
+                                }
                                 if (active != null
                                         || !"CANCELLED".equals(lastResult)
-                                        || mc.gui.screen() != null)
-                                    throw new AssertionError("takeover did not return control");
+                                        || mc.gui.screen() != null
+                                        || mc.isWindowActive() && !mc.mouseHandler.isMouseGrabbed()
+                                        || !mc.player.inventoryMenu.getCarried().isEmpty()
+                                        || !mc.player.getInventory().getItem(0).is(Items.STICK))
+                                    throw new AssertionError("takeover did not return control " + trial);
                                 if (mc.options.getCameraType() != original
                                         || !Controls.look(mc.player).equals(facing))
                                     throw new AssertionError("manual camera restoration");
@@ -362,7 +410,7 @@ final class AirChecks {
                                 || Guidance.dist(old.velocity(), next.start().velocity()) > 1e-6))
                     throw new AssertionError("discontinuous redirect");
                 System.out.println(
-                        "AIR PASSED manual="
+                        "AIR PASSED " + trial + " manual="
                                 + manual
                                 + " queued="
                                 + queued

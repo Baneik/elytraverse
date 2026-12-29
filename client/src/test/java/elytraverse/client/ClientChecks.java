@@ -33,8 +33,81 @@ public final class ClientChecks {
         public IntBinaryOperator heights(Map<Column, Integer> observed) { return null; }
     }
 
+    private static void launchRecheck() {
+        class Roof implements Preflight.View {
+            boolean closed;
+
+            public Block read(Cell c) {
+                if (c.y() < 64)
+                    return new Block(Shape.SOLID, c.x() == 0 && c.z() == 100 ? "pad" : "");
+                if (c.x() == 0 && c.y() == 68 && (c.z() == 32 || closed && c.z() == 0))
+                    return new Block(Shape.SOLID, "");
+                return Block.AIR;
+            }
+
+            public int surface(Column column) { return 64; }
+            public IntBinaryOperator heights(Map<Column, Integer> observed) { return null; }
+        }
+        var task = Scenario.parseTask("""
+                flight 1
+                known -128 -64 -128 128 575 256
+                start GROUND 0.5 64 0.5 0 0 0 0 0
+                gear 432 1 0
+                target pad 0.5 64 100.5 0.6 0 1
+                limits 8580 1 0.35 0.2
+                """);
+        var roof = new Roof();
+        var preview = Preflight.plan(roof, task, "1", null);
+        check(preview.status().equals("PREFIX") && preview.recheck(roof, "1", null) == preview,
+                "reuse unchanged departure");
+        roof.closed = true;
+        var checked = preview.recheck(roof, "1", null);
+        check(checked.decision().command() != null && checked.status().equals("ESTIMATE_SPENT")
+                && checked.estimate().equals(Preflight.plan(roof, task, "1", null).estimate()),
+                "a clear jump cannot override a failed fuel recheck");
+        check(checked.task().target().equals(preview.landing()), "keep the locked landing height");
+    }
+
+    private static void nearbyGlide() {
+        record Approach(boolean wall, boolean pad) implements Preflight.View {
+            public Block read(Cell c) {
+                if (pad && c.x() == 0 && c.y() == 63 && c.z() == 99)
+                    return new Block(Shape.SOLID, "pad");
+                if (wall && c.z() == 50 && Math.abs(c.x()) <= 24 && c.y() > 40 && c.y() <= 130)
+                    return new Block(Shape.SOLID, "");
+                return Block.AIR;
+            }
+
+            public int surface(Column column) { return Terrain.UNKNOWN_HEIGHT; }
+            public IntBinaryOperator heights(Map<Column, Integer> observed) { return null; }
+        }
+        var task = Scenario.parseTask("""
+                flight 1
+                known -128 -64 -128 128 575 256
+                start GLIDE 0.5 98 0.5 0 -0.15 0.9 0 0
+                gear 400 0 0
+                target pad 0.5 64 100.5 0.6 0 1
+                limits 7940 0 0.35 0.2
+                """);
+        var blocked = new Approach(true, true);
+        var original = Preflight.plan(blocked, task, "", null);
+        var pad = new Scenario.Target("pad", new Vec(.5, 64, 99.5), .16, 0);
+        check(original.status().equals("TARGET_SUPPORT")
+                && Preflight.plan(blocked, task.withTarget(pad), "", null).status().equals("PREFIX")
+                && original.nearbyGlide(blocked).route() == null, "reject a locally clear but blocked glide");
+        var clear = new Approach(false, true);
+        var route = Preflight.plan(clear, task, "", null).nearbyGlide(clear).route();
+        check(route != null && route.site().center().equals(pad.center()) && !route.path().isEmpty()
+                && route.task().limits().rockets() == 0, "verified nearby glide");
+        var empty = new Approach(false, false);
+        check(Preflight.plan(empty, task, "", null).nearbyGlide(empty).status().equals("NO_SITE"),
+                "no nearby pad");
+    }
+
     public static void main(String... args) throws Exception {
         FlightLogChecks.run();
+        launchRecheck();
+        nearbyGlide();
         check(Unbreaking.bonus(427, 0) == 0 && Unbreaking.bonus(427, 4) == 0
                 && Unbreaking.bonus(-1, 3) == 0 && Unbreaking.bonus(5, 3) == 0
                 && Unbreaking.bonus(433, 3) == 0, "unknown or depleted wings");

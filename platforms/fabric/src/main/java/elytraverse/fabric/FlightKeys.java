@@ -273,7 +273,7 @@ public enum FlightKeys {
         }
         if (hits.contains(INTERRUPT)) {
             reset();
-            if (active != null && Game.screen(mc) instanceof NavigationScreen)
+            if (active != null && !steering() && Game.screen(mc) instanceof NavigationScreen)
                 Game.open(mc, null);
             stop("CANCELLED");
             return;

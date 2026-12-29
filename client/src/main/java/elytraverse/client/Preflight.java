@@ -1,12 +1,14 @@
 package elytraverse.client;
 
 import elytraverse.core.Cruise;
+import elytraverse.core.Diversion;
 import elytraverse.core.Scenario;
 import elytraverse.core.Scenario.Target;
 import elytraverse.core.Terrain;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.IntBinaryOperator;
 
 /** Single-use controller plus the map reads that must still agree at launch. */
@@ -29,6 +31,25 @@ public record Preflight(
         for (var e : columns.entrySet())
             if (e.getValue() != survey.surface(e.getKey())) return false;
         return true;
+    }
+
+    // A new departure can change the fuel and time estimate even when the jump is still clear.
+    // Preserve the support height already locked by the preview.
+    public Preflight recheck(View view, String order, Integer floor) {
+        return matches(view) ? this : plan(view, task.withTarget(landing), order, floor);
+    }
+
+    // Before taking over a manual glide, prove a complete unpowered route to a nearby pad.
+    // An empty preferred list would make find() search around the player instead.
+    public Diversion.Search nearbyGlide(View view) {
+        if (task.start().mode() != Scenario.Mode.GLIDE || task.limits().rockets() != 0)
+            throw new IllegalStateException("expected an unpowered glide");
+        Function<Terrain.Cell, Terrain.Block> read = c -> cells.computeIfAbsent(c, view::read);
+        var map = new Terrain(task.known(), read);
+        var sites = Diversion.nearby(map, task.target().center(), task.start().position());
+        if (sites.isEmpty()) return new Diversion.Search("NO_SITE", 0, 0, 0, null);
+        return Diversion.find(task, pilot.frame(), pilot.ignitionHoldUntil(), task.start(),
+                task.gear().durability(), read, sites);
     }
 
     // A rejected redirect must not touch the original map, controller or remaining budget.

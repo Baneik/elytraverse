@@ -127,10 +127,17 @@ final class Session {
         return cruise == null ? cursor.frame() : cruise.frame();
     }
 
+    // A countdown can replace the preview. Write the single departure.view only
+    // when the last trial is known, including refusals and cancelled previews.
+    private void recordDeparture() {
+        if (prepared != null)
+            log.departure(prepared.task(), prepared.cells(), prepared.columns(), levels,
+                    diversion == null ? survey.cycleFloor : null);
+    }
+
     private Cruise launch() {
-        // Airborne probes run in this same tick. A ground countdown can span
-        // chunk loads and edits, so re-read every input before reusing a trial.
-        if (prepared != null && (prepared.task().start().mode() == Mode.GLIDE || prepared.matches(survey))) {
+        recordDeparture();
+        if (prepared != null && diversion == null) {
             observed = prepared.cells();
             heights = prepared.columns();
             return prepared.pilot();
@@ -213,7 +220,10 @@ final class Session {
     // Only a known bad pad warrants a different destination. Preserve strict
     // previews and the original route when a proposed manual redirect fails.
     private void prepare(Preflight probe) {
-        if (automatic() && !flying() && !nearby && invalidPad(probe.status())) {
+        boolean rechecking = prepared != null;
+        boolean replace = !rechecking && automatic() && !flying() && !nearby && invalidPad(probe.status());
+        boolean glideOnly = airborne && survey.count == 0;
+        if (replace && !glideOnly) {
             var map = new Terrain(survey.bounds, c -> probe.cells().computeIfAbsent(c, survey::read));
             if (tryNearby(probe.status(), map)) return;
         }
@@ -243,7 +253,7 @@ final class Session {
                 d.evidence(),
                 "points",
                 d.preview().size());
-        log.departure(task, probe.cells(), probe.columns(), levels, survey.cycleFloor);
+        prepared = probe;
         if (probe.landing() != task.target()) {
             log.event("support", "tick", 0, "feet", probe.landing().center());
             task = task.withTarget(probe.landing());
@@ -255,13 +265,13 @@ final class Session {
             }
         }
         if (!status.equals("PREFIX")) {
+            if (replace && glideOnly && verifyNearbyGlide(probe)) return;
             stop("PLAN_" + status);
             return;
         }
-        prepared = probe;
         preview = new FlightPolicy.Path(List.of(), d.preview());
         estimateCount = estimate.rockets();
-        if (nearby || automatic() && !log.detailed) return;
+        if (rechecking || nearby || automatic() && !log.detailed) return;
         String budget = tr("chat.estimate", estimateCount, rocketLimit(survey.count));
         if (survey.cycleFloor != null) budget = tr("chat.endurance") + " · " + budget;
         if (spent == 0 && inventoryCount > survey.count && (supply == null || !supply.reusable))
@@ -435,6 +445,27 @@ final class Session {
         return proof.path() == null;
     }
 
+    // A manual glide has no active cursor yet. Keep the original refusal if no
+    // candidate is proven, otherwise replay the proof with the same per-tick
+    // command and terrain checks used for an in-flight diversion.
+    private boolean verifyNearbyGlide(Preflight probe) {
+        var search = probe.nearbyGlide(survey);
+        if (search.route() == null) {
+            log.event("nearbyRejected", "trigger", probe.status(), "status", search.status(),
+                    "work", search.work(), "tried", search.tried());
+            return false;
+        }
+        diversion = search.route();
+        task = diversion.task();
+        seen = true;
+        evidence = null;
+        preview = new FlightPolicy.Path(List.of(), List.of());
+        log.event("nearby", "trigger", probe.status(), "requested", survey.target.center(),
+                "selected", task.target().center(), "work", search.work());
+        notifyPlayer(mc, tr("chat.nearby", destination()));
+        return true;
+    }
+
     // A replacement gets one attempt per destination. The original budget,
     // clock and measured glide state carry over exactly as on a manual redirect.
     private boolean tryNearby(String reason, Terrain map) {
@@ -568,6 +599,10 @@ final class Session {
         boolean live = airborne || !exact && n != 0;
         n = levels.length();
         targetEvent(goal, n, live);
+        if (!player.getActiveEffects().isEmpty()) {
+            stop("ACTIVE_EFFECT");
+            return;
+        }
         if (!airborne && !stationary()) {
             stop("STAND_STILL");
             return;
@@ -808,7 +843,6 @@ final class Session {
                 || player.isInWater()
                 || player.isInLava()
                 || player.isUsingItem()
-                || !player.getActiveEffects().isEmpty()
                 || player.isSleeping();
     }
 
@@ -882,6 +916,10 @@ final class Session {
             if (!mc.isPaused()) before = Sample.capture(player);
             return;
         }
+        if (!mc.isPaused() && !player.getActiveEffects().isEmpty()) {
+            stop("ACTIVE_EFFECT");
+            return;
+        }
         if (!flying()) {
             if (automatic()
                     && (Game.screen(mc) != null || Game.overlay(mc) || groundInput())) {
@@ -943,6 +981,13 @@ final class Session {
             if (!matchesGear(gear) || !stocked) {
                 stop("GEAR_CHANGED");
                 return;
+            }
+            if (!airborne && prepared != null) {
+                var checked = prepared.recheck(survey, levels, survey.cycleFloor);
+                if (checked != prepared) {
+                    prepare(checked);
+                    if (active != this) return;
+                }
             }
             // Wait for the countdown, route and stock checks before touching the chest slot.
             if (!airborne && !WingSupply.wearing(player)) {
@@ -1049,6 +1094,7 @@ final class Session {
         if (invalid != null) return invalid;
         var fault = FlightMonitor.check(before, actual, frame);
         if (fault != null) return fault;
+        if (!player.getActiveEffects().isEmpty()) return "ACTIVE_EFFECT";
         if (frame.mode() == Mode.LANDING) {
             var target = landing();
             if (target.outside(actual.p()) || !FlightMonitor.atLandingHeight(actual.p().y(), target.center().y()))
@@ -1236,6 +1282,7 @@ final class Session {
             case "INVALID AREA_LIMIT", "INVALID OCCUPANCY_LIMIT" -> tr("reason.area_limit");
             case "GEAR_CHANGED", "ROCKET_CHANGED" -> tr("reason.gear_changed");
             case "PLAYER_CHANGED" -> tr("reason.player_changed");
+            case "ACTIVE_EFFECT" -> tr("reason.active_effect");
             case "DEPLOY_REJECTED" -> tr("reason.deploy_rejected");
             case "USE_REJECTED" -> tr("reason.use_rejected");
             case "POSITION_DRIFT" -> tr("reason.position");
@@ -1269,7 +1316,6 @@ final class Session {
                     "ARRIVED",
                     "CANCELLED",
                     "REPLACED",
-                    "ROTATION_CHANGED",
                     "WORLD_CHANGED",
                     "DISCONNECT",
                     "SHUTDOWN" ->
@@ -1291,6 +1337,7 @@ final class Session {
     void close(String reason) {
         if (pending != null) pending.cancel(true);
         if (log == null) return;
+        if (!flying()) recordDeparture();
         if (flying() && valid()) {
             var f = current();
             int until = cruise == null ? 0 : cruise.ignitionHoldUntil() - f.tick() - 1;
@@ -1319,8 +1366,11 @@ final class Session {
                 && valid() && remote(mc) && Settings.INSTANCE.disconnectOnDiversion
                 && player.onGround() && !player.isFallFlying() && velocity(player).horizontal() < .1;
         if (logout) log.event("disconnectOnDiversion", "stable", stable);
+        // A busy container can retain the mouse. Do not discard its contents
+        // or announce a pause that the open screen prevents.
+        boolean blocked = emergency && (pause || !player.onGround()) && !closeForHandoff(mc);
+        if (blocked) pause = false;
         // The integrated server pauses asynchronously. This records the request only.
-        if (emergency && (pause || !player.onGround()) && Game.screen(mc) != null) Game.open(mc, null);
         if (pause) mc.pauseGame(false);
         log.end(reason, phase(), task, pause);
         if (logout) {
@@ -1334,6 +1384,11 @@ final class Session {
         }
         if (!valid()) return;
         boolean cancelled = reason.equals("CANCELLED");
+        // /et stop can run before vanilla dismisses the chat screen.
+        if (flying() && cancelled && !closeForHandoff(mc)) {
+            notifyPlayer(mc, "§c" + tr("chat.handover_blocked"));
+            return;
+        }
         String result = flying() && cancelled ? tr("chat.manual") : explain(reason);
         if (!log.detailed && (arrived || cancelled || reason.equals("ALREADY_HERE")
                 || reason.equals("REPLACED"))) {
@@ -1341,7 +1396,8 @@ final class Session {
             return;
         }
         String warning = "";
-        if (reason.equals("DIVERTED")) {
+        if (blocked) warning = "§c" + tr("chat.handover_blocked") + "§r ";
+        else if (reason.equals("DIVERTED")) {
             if (pause) warning = "§e" + tr("chat.paused") + "§r ";
         } else if (pause) warning = "§c" + tr("chat.handover") + "§r ";
         else if (flying() && !arrived && !cancelled) warning = "§c" + tr("chat.urgent") + "§r ";
