@@ -20,6 +20,10 @@ final class SeedRouteChecks {
         var distant = START.add(new Vec(320, 0, 0));
         require(!SeedRoute.useful(cave, START, START.add(new Vec(95, 0, 0))), "short departure");
         require(!SeedRoute.useful(cave, START, START.add(new Vec(144, 0, 0))), "visible final target");
+        require(SeedRoute.useful(cave, START, START.add(new Vec(144, 0, 0)), true), "visible retry");
+        require(!SeedRoute.useful(cave, START, START.add(new Vec(95, 0, 0)), true), "short visible retry");
+        require(!SeedRoute.useful(new Terrain(box, p -> Terrain.Block.AIR), START,
+                START.add(new Vec(144, 0, 0)), true), "open sky retry");
         require(SeedRoute.useful(cave, START, START.add(new Vec(-144, 0, 0))), "unknown landing in cave");
         require(SeedRoute.useful(cave, START, distant), "distant cave");
         require(!SeedRoute.useful(new Terrain(box, p -> Terrain.Block.AIR), START, distant), "open sky");
@@ -99,6 +103,18 @@ final class SeedRouteChecks {
         }, false);
         require(result.status().equals("COLUMN_LIMIT") && result.hints().isEmpty()
                 && result.columns() == 2048 && columns.size() == result.columns(), "sealed plain " + result);
+        var goal = START.add(new Vec(0, 0, 256));
+        var measured = SeedSnapshot.capture(START, goal, false, c -> Terrain.Block.AIR);
+        for (boolean mismatch : new boolean[] {false, true}) {
+            columns.clear();
+            int cap = mismatch ? 384 : 2048;
+            var local = SeedRoute.search(START, goal, -24, -16, (x, z) -> {
+                require(columns.add(new Column(x, z)) && columns.size() <= cap, "reused diagnostic column");
+                return y -> !(mismatch && x == -1 && z == -17) && (z < 160 || z > 192);
+            }, false, measured);
+            require(local.status().equals("LOCAL") && local.columns() == cap && columns.size() == cap,
+                    "corrected cave budget " + local);
+        }
     }
 
     private static void airborne() {
@@ -133,6 +149,48 @@ final class SeedRouteChecks {
                 && !approach.reserve(START.add(new Vec(0, 0, 48)), 33), "release on approach");
     }
 
+    private static void measuredCave() {
+        var goal = START.add(new Vec(0, 0, -512));
+        var reads = new HashSet<Terrain.Cell>();
+        var cave = SeedSnapshot.capture(START, goal, false, c -> {
+            require(reads.add(c) && reads.size() <= 4434, "duplicate or excessive ground scan");
+            return c.y() >= -24 && c.y() <= -12 ? Terrain.Block.AIR : SeedRoute.ROCK;
+        });
+        int count = reads.size();
+        var result = SeedRoute.search(START, goal, -59, 319, (x, z) -> y -> false, false, cave);
+        require(result.status().equals("LOCAL") && result.hints().getFirst().to().z() <= START.z() - 48
+                && result.columns() <= 2048 && reads.size() == count, "carved departure " + result);
+        for (var wall : new Terrain.Block[] {Terrain.Block.UNKNOWN, SeedRoute.ROCK,
+                new Terrain.Block(Terrain.Shape.DANGER, "")}) {
+            var blocked = SeedSnapshot.capture(START, goal, false,
+                    c -> c.y() == -22 ? wall : Terrain.Block.AIR);
+            var closed = SeedRoute.search(START, goal, -59, 319, (x, z) -> y -> true, false, blocked);
+            require(closed.status().equals("START_BLOCKED") && closed.hints().isEmpty(),
+                    "measured roof overrides predicted air");
+            var gap = SeedSnapshot.capture(START, goal, false,
+                    c -> c.z() <= -41 ? wall : Terrain.Block.AIR);
+            require(SeedRoute.search(START, goal, -59, 319, (x, z) -> y -> false, false, gap)
+                    .hints().isEmpty(), "no local exit across " + wall);
+        }
+        var near = START.add(new Vec(146, 0, 0));
+        var landing = SeedSnapshot.capture(START, near, false,
+                c -> c.x() == 145 && c.y() == -21 ? SeedRoute.ROCK : Terrain.Block.AIR);
+        require(SeedRoute.search(START, near, -59, 319, (x, z) -> y -> true, false, landing)
+                .status().equals("GOAL_BLOCKED"), "exact unaligned landing");
+        var upper = START.add(new Vec(68, 32, 68));
+        var diagonal = SeedSnapshot.capture(START, upper, false,
+                c -> c.y() == 10 ? SeedRoute.ROCK : Terrain.Block.AIR);
+        require(SeedRoute.search(START, upper, -59, 319, (x, z) -> y -> true, false, diagonal)
+                .status().equals("GOAL_BLOCKED"), "diagonal landing shares column, not floor");
+        reads.clear();
+        var moving = SeedSnapshot.capture(START, goal, true, c -> {
+            reads.add(c);
+            return Terrain.Block.AIR;
+        });
+        require(reads.size() == 27 && SeedRoute.search(START, goal, -59, 319,
+                (x, z) -> y -> z != -17, true, moving).status().equals("READY"), "rolling read cap");
+    }
+
     private static void cancel() {
         var columns = new HashSet<Column>();
         try {
@@ -156,6 +214,7 @@ final class SeedRouteChecks {
         columnBudget();
         airborne();
         rolling();
+        measuredCave();
         cancel();
     }
 

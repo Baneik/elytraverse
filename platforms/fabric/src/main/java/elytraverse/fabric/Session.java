@@ -178,7 +178,8 @@ final class Session {
                 "prediction", places.prediction.status(trip), "columns", places.prediction.columns(trip),
                 "predicted", predicted.size(), "offered", hints.size(),
                 "retriedWithoutHints", !hints.isEmpty() && result.pilot().suggestions().isEmpty(),
-                "trial", result.pilot().passageStatus());
+                "trial", result.pilot().passageStatus(),
+                "visibleExit", result.pilot().triedVisibleExit());
         return result;
     }
 
@@ -198,10 +199,16 @@ final class Session {
 
     private SeedPrediction prediction;
     private long predictionDeadline;
+    private Preflight visibleRefusal;
     private SeedPrediction.Rolling rolling;
     private boolean predictionStarted, cachePriority;
     private int nextCacheCheck;
     private Vec cacheOrigin;
+
+    private void awaitPrediction(SeedPrediction worker) {
+        prediction = worker;
+        predictionDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+    }
 
     private void stopPrediction() {
         if (rolling != null) rolling.cancel();
@@ -223,7 +230,7 @@ final class Session {
         var places = Places.get(mc);
         if (places == null) return List.of();
         if (!predictionStarted) {
-            rolling = places.prediction.rolling(mc, places, goal);
+            rolling = places.prediction.rolling(mc, places, survey);
             predictionStarted = true;
         }
         if (tick >= nextCacheCheck && Guidance.dist(position, cacheOrigin) >= 40) {
@@ -256,8 +263,23 @@ final class Session {
     private void groundProbe() {
         if (prediction != null) {
             if (prediction.running() && System.nanoTime() - predictionDeadline < 0) return;
-            if (prediction.running()) prediction.cancelAutomatic();
+            var worker = prediction;
             prediction = null;
+            if (worker.running()) worker.cancelAutomatic();
+            if (visibleRefusal != null) {
+                var previous = visibleRefusal;
+                visibleRefusal = null;
+                var key = RouteCache.trip(previous.task());
+                var predicted = worker.lookup(key);
+                var offered = previous.pilot().suggestions();
+                boolean retry = !predicted.isEmpty() && !combine(offered, predicted).equals(offered);
+                log.event("visibleRetry", "reason", previous.status(), "prediction", worker.status(key),
+                        "columns", worker.columns(key), "retry", retry,
+                        "work", previous.decision().work(), "nanos", previous.nanos());
+                // A timeout or an empty result cannot justify a second full search.
+                prepare(retry ? probe(survey, Survey.MAX_TICKS, levels) : previous);
+                return;
+            }
         }
         int now = player.tickCount;
         if (waiting != null) {
@@ -275,7 +297,7 @@ final class Session {
             waiting = null;
             missing.clear();
             log.event("terrainWaitEnd", "retry", changed);
-            prepare(changed ? probe(survey, Survey.MAX_TICKS, levels) : previous);
+            finishGroundProbe(changed ? probe(survey, Survey.MAX_TICKS, levels) : previous);
             return;
         }
         var result = probe(survey, Survey.MAX_TICKS, levels);
@@ -297,6 +319,21 @@ final class Session {
                 waiting = result;
                 log.event("terrainWait", "reason", result.status(), "missing", missing.size(),
                         "work", result.decision().work(), "nanos", result.nanos());
+                return;
+            }
+        }
+        finishGroundProbe(result);
+    }
+
+    // The ordinary planner sees the entire landing first. Only a failed
+    // ground search may wait once for a seed-assisted first leg.
+    private void finishGroundProbe(Preflight result) {
+        if (result.decision().command() == null && result.decision().targetKnown()
+                && result.pilot().canTryVisibleHint()) {
+            var places = Places.get(mc);
+            if (places != null && places.prediction.prepare(mc, places, survey, true)) {
+                visibleRefusal = result;
+                awaitPrediction(places.prediction);
                 return;
             }
         }
@@ -762,10 +799,8 @@ final class Session {
         survey = view(goal, n, airborne, live);
         if (live && !airborne && n >= 3 && survey.cycleFloor == null) {
             var places = Places.get(mc);
-            if (places != null && places.prediction.prepare(mc, places, survey)) {
-                prediction = places.prediction;
-                predictionDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-            }
+            if (places != null && places.prediction.prepare(mc, places, survey))
+                awaitPrediction(places.prediction);
         }
         if (!automatic() && log.detailed)
             notifyPlayer(mc, tr("chat.scan", FlightKeys.INTERRUPT.instruction()));
