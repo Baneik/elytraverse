@@ -39,7 +39,7 @@ public final class CavernStudy {
         try (var out = new GZIPOutputStream(Files.newOutputStream(file))) { out.write(cells); }
     }
 
-    private CavernStudy(Path file) throws IOException {
+    CavernStudy(Path file) throws IOException {
         try (var in = new GZIPInputStream(Files.newInputStream(file))) {
             new DataInputStream(in).readFully(cells);
             if (in.read() != -1) throw new IOException("unexpected snapshot size");
@@ -78,7 +78,7 @@ public final class CavernStudy {
         throw new IllegalStateException("no pair in distance band");
     }
 
-    private Block read(Cell c, Vec g) {
+    Block read(Cell c, Vec g) {
         if (c.y() >= HEIGHT) return Block.UNKNOWN;
         return switch (at(c.x(), c.y(), c.z())) {
             case 0 -> Block.AIR;
@@ -88,17 +88,25 @@ public final class CavernStudy {
         };
     }
 
+    static Scenario task(Pair pair) {
+        var start = new Start(Mode.GROUND, pair.start(), Vec.ZERO, new Physics.Look(0, 0));
+        return new Scenario(MAP, start, new Gear(428, 8, 0),
+                new Target("pad", pair.goal(), .6, 0), new Limits(1200, 8, .35, .2), 2,
+                List.of(), Map.of(), Set.of(), Map.of(), Set.of());
+    }
+
+    static SplittableRandom timing(int index) {
+        return new SplittableRandom(index * 887831L + 837);
+    }
+
     private void row(int i, int delay, int window) {
         var pair = pair(i);
         var a = pair.start;
         var b = pair.goal;
         var delta = b.add(a.scale(-1));
         double d = delta.horizontal();
-        var start = new Start(Mode.GROUND, a, Vec.ZERO, new Physics.Look(0, 0));
-        var task = new Scenario(MAP, start, new Gear(428, 8, 0),
-                new Target("pad", b, .6, 0), new Limits(1200, 8, .35, .2), 2,
-                List.of(), Map.of(), Set.of(), Map.of(), Set.of());
-        var timing = new SplittableRandom(i * 887831L + 837);
+        var task = task(pair);
+        var timing = timing(i);
         int offset = timing.nextInt(12);
         var r = EnclosureStudy.run(task, c -> read(c, b), 1, delay, offset, window, timing,
                 delta.x() / d, delta.z() / d, d);

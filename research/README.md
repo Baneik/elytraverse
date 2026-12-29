@@ -18,6 +18,30 @@ java -Xmx768m -cp build/classes elytraverse.core.Checks
 
 第一条航线在第 33 Tick 转向，第 70 Tick 首次接地，第 94 Tick 站稳。第二条从背向出口的位置起飞，先让规划器生成操纵，再交给回放器独立执行。试试把目标、初速度或预算改一点，观察结果何时变化。`Planner` 的默认烟花时序固定，游戏内常规导航使用 `Cruise`。
 
+## 洞穴动作搜索对照
+
+按上文编译，将 `snapshot.gz` 换成[自然洞穴配对](notes/evaluation.md#自然洞穴配对)生成的快照。测试入口 [KineticValidation](../core/src/test/java/elytraverse/core/KineticValidation.java) 只做离线对照，不参与客户端起飞决策。
+
+```sh
+java -Xmx512m -cp build/classes elytraverse.core.KineticValidation snapshot.gz 96 0,1 16 BASELINE ORACLE BLIND ROLLING
+java -Xmx512m -cp build/classes elytraverse.core.KineticValidation snapshot.gz 96 0 3 BRANCH BRANCH32
+```
+
+快照后依次指定水平半径、逗号分隔的样本索引、每层最多保留的候选状态数 `width` 和一个或多个模式。搜索窗口固定在起点，X、Z 各向延伸指定格数，填 0 使用完整快照。独立回放始终使用完整快照。
+
+| 模式 | 如何处理一级烟花的推进延迟与燃烧时长 |
+| --- | --- |
+| `BASELINE` | 每枚均按延迟 2 拍、燃烧 20 拍规划和回放。 |
+| `ORACLE` | 按 `CavernStudy` 抽样，首枚延迟 1、2 拍各试一次。搜索预先知道每枚的实际时序。 |
+| `BLIND` | 在与 `ORACLE` 相同的两组时序下回放 `BASELINE` 的操纵，不重算。 |
+| `FIXED`、`MIXED` | 用基准操纵遍历首枚延迟 1–2 拍、燃烧 20–31 拍的 24 种组合。后续每枚在 `FIXED` 中沿用首枚时序，在 `MIXED` 中改用延迟 `3 − delay`、燃时 `51 − burn`。 |
+| `ROLLING` | 按延迟 2 拍、燃烧 31 拍预测。回放两组抽样时，若观测速度能确认提前生效或熄火，则重算后续动作，途中仍可能失去路线。 |
+| `BRANCH`、`BRANCH32` | 限用一枚烟花，一次搜索须覆盖全部 24 种时序。`BRANCH32` 另测多一拍推力，共 26 种。观测速度能区分分支后才允许采用不同操纵。 |
+
+CSV 中 `steps`、`searches`、`peak` 分别记录累计搜索步数、搜索次数和单次峰值。每次搜索最多 165,000 步，地形读取另计为 `reads`。同一方案的多行回放会重复列出搜索开销，不能累加。
+
+`NO_PLAN` 表示起飞前没找到方案，不能据此判定洞穴不连通。`INPUT_END` 表示途中没有后续操纵，`AMBIGUOUS` 表示观测速度不足以区分状态。只有 `SUCCESS` 表示该次回放在目标站稳。
+
 ## 按问题阅读
 
 | 想研究的问题 | 方法与材料 |

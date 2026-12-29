@@ -155,6 +155,7 @@ public final class Checks {
         invalid(slab + "\nunknown");
         System.out.println("Replay checks passed");
         PlannerChecks.main();
+        KineticChecks.check();
         ReachabilityChecks.main();
         LaunchChecks.main();
         FlightPolicyChecks.main();
