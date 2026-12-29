@@ -55,7 +55,19 @@ CSV 中 `steps`、`searches`、`peak` 分别记录累计搜索步数、搜索次
 
 `NO_PLAN` 表示起飞前没找到方案，不能据此判定洞穴不连通。`INPUT_END` 表示途中没有后续操纵，`AMBIGUOUS` 表示观测速度不足以区分状态，`IMPACT` 表示触地时水平速度仍达到巡航控制器的拒绝阈值。只有 `SUCCESS` 表示该次回放在目标站稳。
 
-[KineticRecovery](../core/src/test/java/elytraverse/core/KineticRecovery.java) 单独验证首枚烟花推进中受到一次轻微水平推挤后，原操纵能否继续使用。已从观测确认推进延迟后，从实测位置和速度出发，逐一核对剩余燃时和后续点火时序。缺少必要地形、无法区分分支、超出预算或任一分支不能安全站稳时，均不返回操纵。[RecoveryChecks](../core/src/test/java/elytraverse/core/RecoveryChecks.java) 随 `Checks` 运行，逐条独立回放通过验证的分支。此验证只用于研究，未接入正式客户端。
+## 首枚烟花推进时受扰的对照
+
+[KineticRecoveryStudy](../core/src/test/java/elytraverse/core/KineticRecoveryStudy.java) 对同一条航线分别测试原动作复用和滑翔末段修复。沿用上面的地形快照、窗口半径、样本索引和搜索宽度。最后一个参数是每次恢复的步数上限，默认 24,000。起飞方案固定使用 `STAGED32`、末段平滑和精细滑翔，共用 3,000,000 步，不启用备用入口搜索。
+
+```sh
+java -Xmx512m -cp build/classes elytraverse.core.KineticRecoveryStudy snapshot.gz 96 0,1 6 24000
+```
+
+未找到起飞方案时只输出一行 `SKIPPED`，不计为恢复失败。其余样本各输出 64 行，覆盖两种首枚推进延迟、第 6、10、16、22 拍和八个水平方向。每次只在移动结束后施加一次约 0.01139 格/拍的水平速度变化。`direction` 从 0 到 7，由 +X 向 +Z 每次转 45°。
+
+[KineticRecovery](../core/src/test/java/elytraverse/core/KineticRecovery.java) 从实测位置和速度出发，按已确认的推进延迟核对剩余时序。`verify` 只验证原操纵，`repair` 还可在最后一次燃时已能区分、后续无需点火时，回到失败前的滑翔状态重接原目标。各自的步数上限覆盖所有分支和重试。缺少必要地形、无法区分分支、超出预算或任一分支无法安全站稳时，均不返回操纵。
+
+`leaves` 是剩余时序数，单枚为 13，双枚为 338。`changed` 只统计最终通过的方案中实际修改过的时序数。同一条航线的 `treeSteps` 只计一次。[RecoveryChecks](../core/src/test/java/elytraverse/core/RecoveryChecks.java) 在完整快照上逐条独立回放，并检查原本有效的滑翔动作未被替换。此实验未接入正式客户端。
 
 ## 按问题阅读
 

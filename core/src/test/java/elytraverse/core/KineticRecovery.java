@@ -22,6 +22,7 @@ final class KineticRecovery {
     private final List<List<Control>> paths;
     private final List<Control> history;
     private final int onset, budget, longest, stride;
+    private final boolean repair;
     private int steps;
     private String failure;
     private Vec lead;
@@ -31,6 +32,18 @@ final class KineticRecovery {
     // use this to override damage, contact, a mode change or manual intervention.
     static Result verify(Scenario task, Terrain view, ActionSearch.Branches tree, List<Control> history,
                          int onset, Vec position, Vec velocity, int budget) {
+        return check(task, view, tree, history, onset, position, velocity, budget, false);
+    }
+
+    // Same observed prefix and safety gates as verify. Only a failed final
+    // glide may be replaced, after the last possible timing split.
+    static Result repair(Scenario task, Terrain view, ActionSearch.Branches tree, List<Control> history,
+                         int onset, Vec position, Vec velocity, int budget) {
+        return check(task, view, tree, history, onset, position, velocity, budget, true);
+    }
+
+    private static Result check(Scenario task, Terrain view, ActionSearch.Branches tree, List<Control> history,
+                                int onset, Vec position, Vec velocity, int budget, boolean repair) {
         int total = tree.paths().size();
         int span = switch (total) {
             case 24, 576 -> 12;
@@ -44,7 +57,8 @@ final class KineticRecovery {
         task.requireStaticTask();
         int half = total / 2;
         var selected = tree.paths().subList((onset - 1) * half, onset * half);
-        var check = new KineticRecovery(task, view, selected, history, onset, budget, span);
+        if (repair) selected = new ArrayList<>(selected);
+        var check = new KineticRecovery(task, view, selected, history, onset, budget, span, repair);
         var root = new Policy();
         if (!check.verify(position, velocity, root))
             return new Result(check.failure, List.of(), null, check.steps);
@@ -53,7 +67,8 @@ final class KineticRecovery {
     }
 
     private KineticRecovery(Scenario task, Terrain view, List<List<Control>> paths, List<Control> history,
-                            int onset, int budget, int span) {
+                            int onset, int budget, int span, boolean repair) {
+        this.repair = repair;
         this.task = task;
         this.map = view.snapshot();
         this.paths = paths;
@@ -203,6 +218,88 @@ final class KineticRecovery {
                 for (int i = lo; i < hi; i++) if (paths.get(i).size() != tick + 1) return reject("INCOMPLETE");
                 return true;
             }
+            // The command which revealed the last burn duration must stay
+            // common to both observations. Only its successor may change.
+            if (repair && early == null && f.mode() == Mode.GLIDE && f.boostLeft() == 0
+                    && !f.pending() && !f.awaitingThrust() && hi - lo == (f.requested() == 0 ? stride : 1)) {
+                // A split may have advanced lo. A first-burn row with no
+                // second ignition represents the same glide in every column.
+                path = paths.get(lo);
+                if (path.subList(tick + 1, path.size()).stream().anyMatch(a -> !a.actions().isEmpty())) continue;
+                for (int i = lo + 1; i < hi; i++)
+                    if (!paths.get(i).equals(path)) return reject("DIFFERENT_CONTROLS");
+                return glide(world, f, cursor, lo, hi, tick + 1);
+            }
         }
+    }
+
+    // Buffer the terminal observations. Never attach an invalid trajectory to
+    // the policy, or modify another successfully validated timing.
+    private boolean glide(Replay world, Frame entry, Policy cursor, int lo, int hi, int start) {
+        var path = paths.get(lo);
+        var frames = new ArrayList<Frame>();
+        var reason = follow(world.fork(), path, start, frames);
+        if (reason != null) {
+            if (reason.equals("UNKNOWN") || reason.equals("STEP_LIMIT") || reason.equals("INCOMPLETE"))
+                return reject(reason);
+            var replacement = reconnect(path, start, entry, frames);
+            if (replacement == null) return reject(steps >= budget ? "STEP_LIMIT" : reason);
+            // The landing solver proposes an unpowered suffix. Recheck it
+            // from the original replay with all resource limits intact.
+            frames.clear();
+            reason = follow(world, replacement, start, frames);
+            if (reason != null) return reject(reason);
+            path = replacement;
+            Collections.fill(paths.subList(lo, hi), path);
+        }
+        for (var frame : frames) {
+            cursor = cursor.accept(path.get(start++), frame.position(), frame.velocity());
+            if (cursor == null) return reject("AMBIGUOUS");
+        }
+        return true;
+    }
+
+    private String follow(Replay world, List<Control> path, int start, List<Frame> frames) {
+        for (int i = start; i < path.size(); i++) {
+            if (steps >= budget) return "STEP_LIMIT";
+            var command = path.get(i);
+            if (command.ticks() != 1 || !command.actions().isEmpty()) return "INCOMPLETE";
+            steps++;
+            var result = world.step(command.look(), command.actions(), false, 0);
+            if (result != Replay.Result.RUNNING && result != Replay.Result.SUCCESS) return result.name();
+            var f = world.frame(result);
+            if (f.impact() != null && f.impact().horizontal() >= Physics.MIN_SPEED) return "IMPACT";
+            frames.add(f);
+            if (result == Replay.Result.SUCCESS) return i + 1 == path.size() ? null : "INCOMPLETE";
+        }
+        return "INCOMPLETE";
+    }
+
+    private List<Control> reconnect(List<Control> path, int start, Frame entry, List<Frame> frames) {
+        // Start just before the failure, then leave progressively more room
+        // to brake. The last fallback is the first distinguishable state.
+        for (int back : new int[]{3, 6, 12, 24, 32, frames.size() + 1}) {
+            int keep = max(0, frames.size() + 1 - back);
+            var f = keep == 0 ? entry : frames.get(keep - 1);
+            if (f.mode() != Mode.GLIDE) continue;
+            var limits = task.limits();
+            int ticks = min(256, limits.ticks() - start - keep);
+            if (ticks <= 0) continue;
+            var local = new Scenario(task.known(), new Start(Mode.GLIDE, f.position(), f.velocity(), f.look()),
+                    new Gear(task.gear().durability(), 0, 0), task.target(),
+                    new Limits(ticks, 0, limits.horizontal(), limits.descent()), task.glideTicks(),
+                    List.of(), Map.of(), Set.of(), Map.of(), Set.of());
+            for (int i = 0; i < 2 && steps < budget; i++) {
+                var approach = i == 0 ? Reachability.smooth(local, min(budget - steps, 1500), map)
+                        : Reachability.close(local, min(budget - steps, 1900), map, true);
+                steps += approach.cost();
+                if (approach.path() == null) continue;
+                var patched = new ArrayList<>(path.subList(0, start + keep));
+                patched.addAll(Plan.expand(approach.path()));
+                return List.copyOf(patched);
+            }
+            if (keep == 0 || steps >= budget) break;
+        }
+        return null;
     }
 }

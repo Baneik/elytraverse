@@ -80,6 +80,12 @@ final class RecoveryChecks {
             var next = timing.delays().length == 1 ? new Timing(new int[0], new int[0])
                     : Timing.repeat(1, timing.delays()[1], timing.durations()[1]);
             var path = recovery.paths().get(i);
+            var original = tree.paths().get((onset - 1) * count + i);
+            var old = original.subList(history.size(), original.size());
+            if (!path.equals(old)) {
+                var prior = fixed(rest, map, next, old);
+                require(!prior.status().equals("SUCCESS"), "replaced a valid glide");
+            }
             // No burnout or new ignition is possible during the remaining
             // lead interval. This check is shared across all candidate timings.
             if (i == 0 && prefix.impulses <= 8) lateral(rest, map, prefix, path);
@@ -117,6 +123,9 @@ final class RecoveryChecks {
         var recovered = KineticRecovery.verify(task, map, tree, history, onset, position, velocity, BUDGET);
         require(recovered.steps() <= BUDGET, "recovery exceeded budget");
         verify(task, gate.map(Block.AIR), tree, history, onset, position, velocity, recovered);
+        var unchanged = KineticRecovery.repair(task, map, tree, history, onset, position, velocity, BUDGET);
+        require(unchanged.policy() != null && unchanged.paths().equals(recovered.paths()),
+                "repair changed a valid policy");
         int budget = recovered.steps() - 1;
         var partial = KineticRecovery.verify(task, map, tree, history, onset, position, velocity, budget);
         refused(partial, "STEP_LIMIT");
@@ -154,12 +163,40 @@ final class RecoveryChecks {
         var f = prefix(task, map, history, 1).frame;
         refused(KineticRecovery.verify(task, map, single, history, 1, f.position(), f.velocity().add(PUSH), BUDGET),
                 "AMBIGUOUS");
+        refused(KineticRecovery.repair(task, map, single, history, 1, f.position(), f.velocity().add(PUSH), BUDGET),
+                "AMBIGUOUS");
 
         // The last common powered tick still admits the shortest and longest
-        // burns. A backward push leaves residual horizontal speed on one path.
+        // burns. A backward push leaves unsafe horizontal speed at touchdown.
         history = single.paths().getLast().subList(0, 23);
         f = prefix(task, map, history, 2).frame;
-        refused(KineticRecovery.verify(task, map, single, history, 2,
-                f.position().add(new Vec(.0005, 0, 0)), f.velocity().add(new Vec(0, 0, -.012)), BUDGET), "IMPACT");
+        var position = f.position().add(new Vec(.0005, 0, 0));
+        var velocity = f.velocity().add(new Vec(0, 0, -.012));
+        refused(KineticRecovery.verify(task, map, single, history, 2, position, velocity, BUDGET), "IMPACT");
+        var repaired = KineticRecovery.repair(task, map, single, history, 2, position, velocity, BUDGET);
+        require(repaired.steps() <= BUDGET, "repair exceeded budget");
+        verify(task, longer.map(Block.AIR), single, history, 2, position, velocity, repaired);
+        int count = repaired.paths().size(), changed = 0;
+        for (int i = 0; i < count; i++) {
+            var old = single.paths().get(count + i);
+            var tail = repaired.paths().get(i);
+            if (old.subList(history.size(), old.size()).equals(tail)) continue;
+            // The revealing move still belongs to the shared prefix. On the
+            // longest burn the final impulse already proves the duration.
+            int shared = Math.min(i + 1, count - 1);
+            require(tail.subList(0, shared).equals(old.subList(history.size(), history.size() + shared)),
+                    "changed action before observed burnout");
+            require(tail.stream().allMatch(c -> c.actions().isEmpty()), "powered repair");
+            changed++;
+        }
+        require(changed > 0 && changed < count, "expected a mix of repaired and retained glides");
+        int budget = repaired.steps() - 1;
+        var partial = KineticRecovery.repair(task, map, single, history, 2, position, velocity, budget);
+        refused(partial, "STEP_LIMIT");
+        require(partial.steps() <= budget, "repair exceeded shortened limit");
+        refused(KineticRecovery.repair(task, longer.map(Block.UNKNOWN), single, history, 2, position, velocity, BUDGET),
+                "UNKNOWN");
+        var wall = longer.map(new Block(Shape.SOLID, ""));
+        refused(KineticRecovery.repair(task, wall, single, history, 2, position, velocity, BUDGET), "BLOCKED");
     }
 }
