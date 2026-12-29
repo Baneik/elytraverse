@@ -60,6 +60,10 @@ final class MazeDescentChecks {
     private record Closure(int tick, int z, Block block) {}
 
     private static void fly(Gallery room, int firstDelay, int first, int second, Closure closure) {
+        // Zero second duration means the whole descent must use one rocket.
+        boolean single = second == 0;
+        int leg = single ? 0 : 1;
+        int rockets = single ? 1 : 2;
         var task = room.task();
         boolean[] changed = {false};
         var map = new Terrain(task.known(), c -> changed[0] && c.z() == closure.z ? closure.block : room.read(c));
@@ -72,35 +76,38 @@ final class MazeDescentChecks {
             var d = pilot.decideLive(frame.tick() == 0, false);
             var command = d.command();
             if (frame.tick() == 0) {
-                require(d.targetKnown() && command != null && pilot.mazeLeg() == 1, "lost descent " + d.status());
+                require(d.targetKnown() && command != null && pilot.mazeLeg() == leg, "lost descent " + d.status());
                 var estimate = pilot.estimate();
-                require(estimate.enough() && estimate.rockets() == 3 && estimate.equals(pilot.estimate())
-                        && pilot.frame().equals(frame) && pilot.mazeLeg() == 1, "invalid reserve " + estimate);
+                require(estimate.enough() && estimate.rockets() == (single ? 1 : 3) && estimate.equals(pilot.estimate())
+                        && pilot.frame().equals(frame) && pilot.mazeLeg() == leg, "invalid reserve " + estimate);
                 require(d.work() < 180_000, "exceeded launch budget");
             }
+            if (single && frame.tick() > 0) require(d.work() <= 1800, "entry check exceeded budget");
             if (changed[0]) {
                 require(frame.position().z() < closure.z && frame.tick() <= closure.tick + 6, "stale passage");
                 if (command == null) {
-                    require(frame.requested() == (closure.z == room.entrance ? 0 : 1), "stale launch");
+                    require(frame.requested() == (closure.tick == 1 ? 0 : 1), "stale launch");
                     return;
                 }
                 require(!command.actions().contains(Action.IGNITE), "ignition into " + closure.block);
             }
             require(command != null && !pilot.seekAlternate(), "lost approach " + d.status());
             if (command.actions().contains(Action.IGNITE)) {
-                require(frame.requested() < 2, "repeated ignition over the pad");
+                require(frame.requested() < rockets, "repeated ignition over the pad");
                 fire = frame.tick();
             }
             int age = frame.tick() - fire;
             int delay = frame.requested() == 1 ? firstDelay : 3 - firstDelay;
             int burn = frame.requested() == 1 ? first : second;
             frame = real.frame(real.step(command.look(), command.actions(), age == Plan.ACK, age == delay ? burn : 0));
+            if (single && frame.impact() != null)
+                require(frame.impact().horizontal() < Physics.MIN_SPEED, "sliding entry");
             var observed = pilot.observeLive(frame.velocity());
             require(observed.position().equals(frame.position()) && observed.velocity().equals(frame.velocity())
                     && observed.result() == frame.result(), "replay drift");
         }
         require(closure == null && frame.result() == Replay.Result.SUCCESS && frame.stable() == 20
-                && frame.requested() == 2, "missed pad " + frame);
+                && frame.requested() == rockets, "missed pad " + frame);
     }
 
     static void check() {
@@ -111,9 +118,17 @@ final class MazeDescentChecks {
         fly(DEEP, 2, 26, 23, null);
         fly(DEEP, 1, 31, 20, null);
 
-        // The second room passes the original seven timings. A middle burn
+        // This turn now has a verified single-rocket entry. Exercise every
+        // attachment and burnout, including one extra removal impulse.
+        var room = new Gallery(69, 22, 24, 34, 8, 52, false);
+        for (int delay = 1; delay <= Plan.DELAY; delay++)
+            for (int burn = Plan.BURN; burn <= EntrySearch.LONGEST; burn++)
+                fly(room, delay, burn, 0, null);
+        fly(room, 2, 32, 0, new Closure(1, room.entrance, WALL));
+        fly(room, 2, 32, 0, new Closure(9, room.entrance, Block.UNKNOWN));
+
+        // This room passes the original seven timings. A middle burn
         // leaves it over the pad requesting rockets until the inventory runs out.
-        refuse(new Gallery(69, 22, 24, 34, 8, 52, false), true);
         refuse(new Gallery(70, 26, 28, 42, 8, 48, false), true);
         // A full late burn still leaves a possible impulse on the next
         // observation. The narrow drop has no command that clears both paths.

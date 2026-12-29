@@ -31,6 +31,8 @@ public final class Cruise {
     private boolean lowPass, lowDeparture, mazeLaunched;
     private Corridor corridor;
     private MazeRoute maze;
+    private EntryFlight entry;
+    private boolean triedEntry;
     private boolean mazeFrontier;
     private Exploration exploration;
     private List<Passage> hints = List.of();
@@ -56,6 +58,7 @@ public final class Cruise {
     private static final int TRIAL_LIMIT = 90_000;
     private static final int VISIBLE_LIMIT = 18_000;
     private static final int MAZE_LIMIT = 48_000;
+    private static final int ENTRY_LIMIT = 70_000;
     private static final int EXTENSION_INTERVAL = 12;
     private static final int FORECAST_LIMIT = 24_000;
     private int forecastWork, checkedBurn = -1, nextForecast;
@@ -86,6 +89,7 @@ public final class Cruise {
     private int reused;
     private Next nominal, alternative;
     private int steps;
+    private int refusalLimit;
     private double checkedProgress;
     private BurnGuide burnGuide;
     private Replay.Frame fault;
@@ -360,6 +364,8 @@ public final class Cruise {
     }
 
     public boolean hasLandingWithin(int ticks) {
+        if (entry != null && entry.next() != null && frame.requested() > 0 && !awaitingCoast())
+            return entry.ticks() - frame.tick() <= ticks;
         return !arrival.isEmpty() && arrivalTick + arrival.size() - frame.tick() <= ticks;
     }
 
@@ -2040,6 +2046,7 @@ public final class Cruise {
 
     private boolean preflight(Vec goal) {
         var view = map.snapshot();
+        refusalLimit = TRIAL_LIMIT;
         stalledTrial = false;
         if (layered) {
             var passage = Corridor.detour(view, frame, goal);
@@ -2104,7 +2111,53 @@ public final class Cruise {
         if (frame.tick() != 0 || frame.mode() != Mode.GROUND || !seen
                 || startDistance < 56 || startDistance > 2 * Corridor.RANGE || remainingRockets(frame) < 3
                 || !Corridor.enclosed(view, frame.position(), goal, startDistance, true, true)) return false;
-        return launchMaze(view, Corridor.mazeApproach(view, goal), false);
+        return launchMaze(view, Corridor.mazeApproach(view, goal), false) || searchEntry(view);
+    }
+
+    // Reserve a live command check and charge both search and independent
+    // branch replay. Longer trips can still try the ordinary rolling launch.
+    private boolean searchEntry(Terrain view) {
+        int limit = min(steps + ENTRY_LIMIT, 2 * TRIAL_LIMIT - SEARCH_LIMIT);
+        if (triedEntry || trial || predicting || recovering || endurance != null
+                || startDistance > Corridor.RANGE || !frame.velocity().equals(Vec.ZERO)
+                || frame.boostLeft() != 0 || levels.charAt(0) != '1' || steps >= limit) return false;
+        triedEntry = true;
+        var search = EntrySearch.solve(task, view, limit - steps);
+        // Keep cumulative work for accounting, but diagnose each phase against its own budget.
+        if (steps < TRIAL_LIMIT) refusalLimit = search.exhausted() ? steps + search.steps() : limit;
+        steps += search.steps();
+        if (search.paths().isEmpty()) return false;
+        var checked = EntryFlight.compile(task, view, search.paths(), limit - steps);
+        steps += checked.steps();
+        if (checked.flight() == null || checked.flight().ticks() > explorationTicks()) return false;
+        entry = checked.flight();
+        visibleEstimate = new Estimate(entry.ticks(), 1, "PREFIX");
+        extending = layered = ascending = false;
+        corridor = null;
+        return true;
+    }
+
+    private Next liveState(EntryFlight.State state) {
+        return new Next(state.world().fork(map), state.frame(), state.lead());
+    }
+
+    private Decision flyEntry(boolean preview) {
+        var cmd = entry.next();
+        if (!seen || cmd == null || cmd.actions().contains(IGNITE) && !canIgnite(frame))
+            return failed("ROUTE_SEARCH", null);
+        // On both launch ticks cover the entire burn, including delayed
+        // attachment, the possible removal impulse, and the clearance tail.
+        int horizon = frame.requested() == 0 ? 2 + Plan.DELAY + EntrySearch.LONGEST + CLEARANCE_TICKS
+                : HORIZON;
+        var check = entry.check(map, horizon, preview);
+        steps += check.steps();
+        if (!check.accepted()) return failed("ROUTE_SEARCH", null);
+        nominal = liveState(entry.usual());
+        if (entry.other() != null) alternative = liveState(entry.other());
+        // An unexpected early loss is an observation hypothesis only.
+        // It has no verified continuation in this tree.
+        else if (frame.boostLeft() > 0) alternative = advance(current, cmd, Burn.END);
+        return new Decision("PREFIX", cmd, check.preview(), steps, true, false, null);
     }
 
     private boolean launchMaze(Terrain view, Vec aim, boolean frontier) {
@@ -2253,7 +2306,7 @@ public final class Cruise {
         if (!preflight(goal)) {
             layered = false;
             if (passageRetried) return failed("CORRIDOR_VERTICAL_STALLED", null);
-            return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_VERTICAL_BUDGET" : "CORRIDOR_VERTICAL_SEARCH", null);
+            return failed(steps >= refusalLimit ? "CORRIDOR_VERTICAL_BUDGET" : "CORRIDOR_VERTICAL_SEARCH", null);
         }
         if (layered) watchPassage(trialEstimate.ticks());
         return null;
@@ -2609,6 +2662,13 @@ public final class Cruise {
         boostProbe = null;
         seekAlternate = contactAhead = false;
         var d = select(preview, wholeRoute);
+        if (entry != null) {
+            if (d.command() == null) {
+                entry = null;
+                visibleEstimate = null;
+            }
+            return d;
+        }
         return trial || wholeRoute ? d : monitor(d, preview);
     }
 
@@ -2616,7 +2676,7 @@ public final class Cruise {
     private Decision select(boolean preview, boolean wholeRoute) {
         if (thrustTimedOut()) return failed("THRUST_TIMEOUT", null);
         var choice = decideOnce(preview, wholeRoute, false);
-        if (choice.command() != null || frame.mode() != Mode.GLIDE
+        if (entry != null || choice.command() != null || frame.mode() != Mode.GLIDE
                 || !choice.status().startsWith("ROUTE_")) return choice;
         // A burn outside the trial samples can require full steering authority.
         int spent = 0;
@@ -2876,6 +2936,7 @@ public final class Cruise {
         }
         if (!seen && task.target().distance(frame.position()) < 24)
             return targetFailure("TARGET_UNKNOWN", Terrain.Block.UNKNOWN, x, y, z);
+        if (entry != null) return flyEntry(preview);
         if (endurance != null) {
             if (!endurance.prepare(frame)) return rejected("ENDURANCE_HEIGHT", frame, 0);
             if (phase() != Endurance.Phase.APPROACH) return sustain(preview, ground);
@@ -2922,7 +2983,7 @@ public final class Cruise {
                 && goal.y() - frame.position().y() > Terrain.STANDING) {
             ascending = true;
             if (!preflight(goal))
-                return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_BUDGET" : "CORRIDOR_SEARCH", null);
+                return failed(steps >= refusalLimit ? "CORRIDOR_BUDGET" : "CORRIDOR_SEARCH", null);
             extending = false;
             ceiling = Double.POSITIVE_INFINITY;
         }
@@ -2940,13 +3001,14 @@ public final class Cruise {
                 // enter. Prefer a flight-checked exit before a geometric frontier.
                 if (extending && ground) toSky(goal);
                 else if (!extending && !preflight(goal))
-                    return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_BUDGET" : "CORRIDOR_SEARCH", null);
+                    return failed(steps >= refusalLimit ? "CORRIDOR_BUDGET" : "CORRIDOR_SEARCH", null);
             } else if (ground) {
                 // An open or unknown column ahead can rule out an enclosed
                 // route even though the launch is still deep under a roof.
                 toSky(goal);
             }
         }
+        if (entry != null) return flyEntry(preview);
         if (extending && arrival.isEmpty() && distance > 10) {
             var refusal = extend(goal, finalVisible, !trial && !predicting && !wholeRoute, ground);
             if (refusal != null) return refusal;
@@ -3366,6 +3428,9 @@ public final class Cruise {
         var before = frame;
         int lag = lateTicks;
         observe(velocity);
+        // The entry tree already includes the removal impulse. A push
+        // invalidates its descendants and cannot reuse this proof.
+        if (entry != null) return frame;
         if (!triedPush && frame.requested() == 1 && frame.thrust() && frame.mode() == Mode.GLIDE) {
             if (before.awaitingThrust()) {
                 // A late or ambiguous onset gives no reliable remaining lifetime.
@@ -3406,8 +3471,8 @@ public final class Cruise {
                     && Guidance.dist(velocity, coast.frame.velocity()) < 1e-6) next = coast;
         } else if (alternative != null) {
             double residual = Guidance.dist(velocity, alternative.frame.velocity());
-            boolean earlyLoss = frame.boostLeft() > BURN_SPREAD;
-            boolean strict = frame.pending() || earlyLoss;
+            boolean earlyLoss = frame.boostLeft() > (entry == null ? BURN_SPREAD : EntrySearch.LONGEST - Plan.BURN);
+            boolean strict = frame.pending() && entry == null || earlyLoss;
             if (residual < Guidance.dist(velocity, nominal.frame.velocity())
                     && (!strict || residual < 1e-6)) {
                 next = alternative;
@@ -3424,6 +3489,11 @@ public final class Cruise {
             if (loops == null) loops = new FlightLoops();
             loops.observe(frame, next.frame, next.frame.requested() > frame.requested() ? corridorAim() : null);
         }
+        // Touchdown ends thrust and steering. Vanilla can apply gravity
+        // as the glide pose clears while Replay models a level slide.
+        // Let the ordinary landing checks validate contact and settlement.
+        if (next.frame.mode() == Mode.LANDING) entry = null;
+        else if (entry != null) entry.observe(next.frame, velocity);
         current = next;
         frame = next.frame;
         slowCoast = frame.mode() == Mode.GLIDE && !frame.thrust() && !awaitingCoast()

@@ -21,21 +21,22 @@ class EntrySearch {
     private static final Set<Action> START = Set.of(DEPLOY, IGNITE);
     private static final Set<Action> FIRE = Set.of(IGNITE);
 
-    record Result(List<List<Control>> paths, int steps) {}
+    record Result(List<List<Control>> paths, int steps, boolean exhausted) {}
 
     // All burns share the same work budget. The rows for each delay are
     // ordered by increasing duration. Never publish a partial policy.
     static Result solve(Scenario task, Terrain map, int budget) {
         if (budget <= 0 || task.start().mode() != Mode.GROUND || task.gear().boostTicks() != 0
                 || task.gear().rockets() == 0 || task.limits().rockets() == 0)
-            return new Result(List.of(), 0);
+            return new Result(List.of(), 0, budget <= 0);
         var search = new EntrySearch(task, map, WIDTH, budget, new int[]{Plan.DELAY}, new int[]{LONGEST});
         var nominal = controls(search.find());
         var paths = new ArrayList<List<Control>>();
         int request = ignition(nominal, 0);
         boolean complete = request >= 0 && search.burns(nominal, 0, request, LONGEST,
                 (path, observed, thrust) -> paths.add(path));
-        return new Result(complete ? List.copyOf(paths) : List.of(), search.steps);
+        return new Result(complete ? List.copyOf(paths) : List.of(), search.steps,
+                !complete && (search.shortBudget || search.steps >= budget));
     }
 
     // The elapsed ignition time and the extra impulse vector must survive a fork.
