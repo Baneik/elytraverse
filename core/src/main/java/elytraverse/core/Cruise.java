@@ -1481,7 +1481,7 @@ public final class Cruise {
         var points = preview ? new ArrayList<Replay.Frame>() : null;
         if (preview) points.add(frame);
         var cmd = exit.command(frame);
-        int horizon = max(HORIZON, exit.fire() - 1 + exit.burn() + 8 - frame.tick());
+        int horizon = max(HORIZON, exit.fire() - 1 + exit.burn() + CLEARANCE_TICKS - frame.tick());
         if (!check(current, horizon, EXIT, horizon, MANEUVER_PITCH, cmd, points))
             return null;
         return new Decision("PREFIX", cmd, preview ? List.copyOf(points) : List.of(),
@@ -1523,6 +1523,24 @@ public final class Cruise {
                 exit = null;
                 if (steps > limit) return rejected("DEPARTURE_BUDGET", first, attempts);
                 if (fault.result() == Replay.Result.UNKNOWN && unknown == null) unknown = fault;
+            }
+        }
+        // A low tunnel can continue past every pull-up point. Use its
+        // initial bearing only for a rehearsed flight to a visible pad.
+        if (frame.tick() == 0 && frame.mode() == Mode.GROUND && seen && (trial || trialEstimate != null)
+                && maze == null && corridor != null && corridor.landing()) {
+            exit = Launch.Exit.lowPass(corridor, frame.position(), HORIZON, burn);
+            if (exit != null) {
+                // Each onset has one long branch and at most one short
+                // suffix for each of the uncertain final impulses.
+                int horizon = exit.fire() - 1 + burn + CLEARANCE_TICKS;
+                if (steps + 2 * (horizon + BURN_SPREAD * (BURN_SPREAD + CLEARANCE_TICKS)) <= limit) {
+                    attempts++;
+                    var d = checkExit(preview);
+                    if (d != null) return d;
+                    if (fault.result() == Replay.Result.UNKNOWN && unknown == null) unknown = fault;
+                }
+                exit = null;
             }
         }
         return unknown == null

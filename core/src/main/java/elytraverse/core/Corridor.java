@@ -110,7 +110,7 @@ final class Corridor {
         return other != null && path.equals(other.path);
     }
 
-    private boolean landing() {
+    boolean landing() {
         return end == End.LANDING || end == End.DETOUR;
     }
 

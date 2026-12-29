@@ -92,6 +92,15 @@ final class Launch {
             return -toDegrees(asin(.5 * descent / .85));
         }
 
+        // Rejoin normal steering after the low pass without pulling up.
+        // Anchor the bearing at the same height as the route search.
+        static Exit lowPass(Corridor guide, Vec start, int impulses, int burn) {
+            var origin = start.withY(start.y() + 2.5);
+            var lane = guide.aim(origin, Vec.ZERO).add(origin.scale(-1));
+            return lane.horizontal() < Physics.MIN_SPEED ? null
+                    : new Exit(DROP, impulses, impulses, burn, atan2(lane.x(), lane.z()));
+        }
+
         int fire() {
             return 2 + delay;
         }

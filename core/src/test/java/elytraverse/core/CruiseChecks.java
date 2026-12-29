@@ -681,6 +681,7 @@ final class CruiseChecks {
         BurnContinuationChecks.check();
         ForwardBoostChecks.check();
         NarrowPassageChecks.check();
+        LowPassChecks.check();
         CoastChecks.check();
         CoastTurnChecks.check();
         RecoveryLandingChecks.check();
