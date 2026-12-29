@@ -96,7 +96,15 @@ public final class Diversion {
         return true;
     }
 
-    private static List<Site> ring(Terrain map, Vec brake, int bottom, int radius) {
+    // Estimate whether a level-glide approach would pass below this pad.
+    // This only changes search order. A rough turn and brake time uses the
+    // settled steering impulse and sink rate, then every route is fully checked.
+    private static boolean projectedBelowLanding(Site site, Vec brake, double vy) {
+        int ticks = GlidePath.legTicks(Tube.sep(brake, site.center()), .015);
+        return Guidance.half(brake.y() - site.center().y(), vy, ticks) < 0;
+    }
+
+    private static List<Site> ring(Terrain map, Vec brake, double vy, int bottom, int radius) {
         int top = (int) floor(brake.y()) - 1;
         var sites = new ArrayList<Site>();
         // The inner grid covers 25 columns. Each wider perimeter adds 16 new ones.
@@ -108,10 +116,9 @@ public final class Diversion {
                 if (site != null && site.center().y() < brake.y()) sites.add(site);
             }
         }
-        sites.sort(
-                Comparator.comparingInt((Site s) -> s.support.y() + s.openSides)
-                        .reversed()
-                        .thenComparingDouble(s -> s.center().add(brake.scale(-1)).horizontal()));
+        sites.sort(Comparator.comparing((Site s) -> projectedBelowLanding(s, brake, vy))
+                .thenComparingInt(s -> -(s.support.y() + s.openSides))
+                .thenComparingDouble(s -> Tube.sep(brake, s.center())));
         return sites;
     }
 
@@ -137,6 +144,7 @@ public final class Diversion {
         if (ticks < original.glideTicks() + 22) return new Search("NO_RESERVE", 0, 0, 0, null);
         var map = new Terrain(original.known(), read);
         var brake = actual.position().add(actual.velocity().withY(0).scale(Cruise.BRAKING_TICKS));
+        double vy = actual.velocity().y();
         int bottom = original.known().min().y();
         List<Site> inner = List.of();
         int work = 0, tried = 0, candidates = 0;
@@ -149,12 +157,12 @@ public final class Diversion {
                 // search, look between its samples for a small ledge beneath
                 // the glider or its projected braking point.
                 int localBottom = max(bottom, (int) floor(brake.y()) - 48);
-                var ledges = new LinkedHashSet<>(ring(map, actual.position(), localBottom, radius));
-                ledges.addAll(ring(map, brake, localBottom, radius));
+                var ledges = new LinkedHashSet<>(ring(map, actual.position(), vy, localBottom, radius));
+                ledges.addAll(ring(map, brake, vy, localBottom, radius));
                 ledges.removeAll(inner);
                 sites = ledges.stream().limit(2).toList();
             } else {
-                sites = ring(map, brake, bottom, radius);
+                sites = ring(map, brake, vy, bottom, radius);
                 if (radius == 8) inner = sites;
             }
             candidates += sites.size();

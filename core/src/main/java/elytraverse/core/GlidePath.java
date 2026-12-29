@@ -135,16 +135,20 @@ final class GlidePath {
         return leg(impulse, first, end, brake, 0, 0, 1, 0, 0, null);
     }
 
+    // Estimate the time for a triangular speed profile: forward acceleration
+    // q, reverse deceleration about 2q (q + (1 - BRAKE) * speed). Only
+    // a duration hint. Use the actual braking envelope for displacement.
+    static int legTicks(double distance, double impulse) {
+        return max(3, (int) round(sqrt(3 * distance / impulse)));
+    }
+
     // Approach a waypoint in a fixed number of ticks, stopping to cancel
     // horizontal momentum. Return the residual for the next waypoint.
     static Vec toward(Vec offset, double[] impulse, int first, int end, double[] brake,
                       List<Control> path, IntPredicate reserve) {
         while (first < end) {
-            // Estimate the time for a triangular speed profile: forward acceleration
-            // q, reverse deceleration about 2q (q + (1 - BRAKE) * speed). Only
-            // a duration hint. Use the actual braking envelope for displacement.
             int left = end - first;
-            int ticks = max(3, (int) round(sqrt(3 * offset.horizontal() / impulse[first])));
+            int ticks = legTicks(offset.horizontal(), impulse[first]);
             // A leg needs an acceleration, a turn and a braking tick.
             if (left - ticks < 3) ticks = left;
             if (ticks < 3 || !reserve.test(ticks)) return null;
