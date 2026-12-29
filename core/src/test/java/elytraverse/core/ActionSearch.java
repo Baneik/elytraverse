@@ -31,7 +31,9 @@ final class ActionSearch {
     private final int width, budget, stock;
     private final int[] delays, durations;
     private final List<Vec> path = new ArrayList<>();
-    private int steps;
+    private int steps, slots;
+    private boolean screenBurnouts;
+    private boolean noGuide, shortBudget;
 
     /** Each array entry describes one tier-one rocket, in request order. */
     static Result solve(Scenario task, Terrain map, int width, int budget, int[] delays, int[] durations) {
@@ -44,7 +46,8 @@ final class ActionSearch {
         return new Result(controls(end), search.steps);
     }
 
-    record Branches(List<List<Control>> paths, int steps) {}
+    enum Status { SUCCESS, NO_GUIDE, NO_NOMINAL, NO_CONTINUATION, STEP_LIMIT }
+    record Branches(List<List<Control>> paths, int steps, Status status, int slots) {}
 
     // First assume the latest start and longest burn. A different prefix is
     // allowed only after the same command produced a distinguishable velocity.
@@ -55,61 +58,231 @@ final class ActionSearch {
 
     // Keep the standard lifetime range unchanged in the fixed and rolling experiments.
     static Branches branch(Scenario task, Terrain map, int width, int budget, boolean extraImpulse) {
-        int longest = MAX_BURN + (extraImpulse ? 1 : 0);
-        var search = new ActionSearch(task, map, width, budget, new int[]{Plan.DELAY}, new int[]{longest});
-        var paths = search.branches();
-        return new Branches(paths, search.steps);
+        return tree(task, map, width, budget, extraImpulse, 1, false);
     }
 
-    // Ordered by delay (1, 2), then duration (20 through 31 or 32).
-    // A single unproved continuation rejects this entire tree.
-    private List<List<Control>> branches() {
-        int longest = durations[0];
-        var late = controls(find());
-        if (late.isEmpty()) return List.of();
-        int request = 0;
-        while (request < late.size() && !late.get(request).actions().contains(IGNITE)) request++;
-        if (request == late.size()) return List.of();
-        request++;
+    // Expand the second rocket only on histories which actually request it.
+    // All paths share one hard budget, including every replayed prefix.
+    static Branches twin(Scenario task, Terrain map, int width, int budget, boolean extraImpulse) {
+        return tree(task, map, width, budget, extraImpulse, 2, false);
+    }
+
+    static Branches tree(Scenario task, Terrain map, int width, int budget,
+                         boolean extraImpulse, int count, boolean smooth) {
+        if (count < 1 || count > 2) throw new IllegalArgumentException("expected one or two rockets");
+        var search = new ActionSearch(task, map, width, budget, new int[count], new int[count]);
+        search.screenBurnouts = count > 1;
+        return search.prove(count, extraImpulse, smooth);
+    }
+
+    // Unlike the original single-rocket baseline, screen ambiguous burnouts
+    // in both stages. Reuse the guide, snapshot and remaining work allowance.
+    static Branches staged(Scenario task, Terrain map, int width, int budget,
+                           boolean extraImpulse, boolean smooth) {
+        var search = new ActionSearch(task, map, width, budget, new int[2], new int[2]);
+        search.screenBurnouts = true;
+        var single = search.prove(1, extraImpulse, smooth);
+        if (single.status == Status.SUCCESS || single.status == Status.STEP_LIMIT
+                || single.status == Status.NO_GUIDE || search.stock < 2) return single;
+        return search.prove(2, extraImpulse, smooth);
+    }
+
+    private Branches prove(int count, boolean extraImpulse, boolean smooth) {
+        slots = count;
+        int longest = MAX_BURN + (extraImpulse ? 1 : 0);
+        Arrays.fill(delays, Plan.DELAY);
+        Arrays.fill(durations, longest);
         var paths = new ArrayList<List<Control>>();
-        for (int delay = 1; delay <= Plan.DELAY; delay++) {
-            delays[0] = delay;
-            durations[0] = longest;
-            var main = delay == Plan.DELAY ? late : resume(late, request + delay, true);
-            if (main.isEmpty()) return List.of();
-            for (int duration = Plan.BURN; duration < longest; duration++) {
-                durations[0] = duration;
-                var path = resume(main, request + delay + duration, false);
-                if (path.isEmpty()) return List.of();
-                paths.add(path);
-            }
-            paths.add(main);
+        var nominal = find();
+        if (nominal != null && branches(controls(nominal), 0, longest, paths)) {
+            if (smooth) polish(paths, longest);
+            return new Branches(List.copyOf(paths), steps, Status.SUCCESS, slots);
         }
-        return List.copyOf(paths);
+        // Hitting the work limit does not imply that extra steps would suffice.
+        Status status;
+        if (shortBudget || steps >= budget) status = Status.STEP_LIMIT;
+        else if (noGuide) status = Status.NO_GUIDE;
+        else status = nominal == null ? Status.NO_NOMINAL : Status.NO_CONTINUATION;
+        return new Branches(List.of(), steps, status, slots);
+    }
+
+    // Polish only a complete tree, using its remaining budget. A leaf which
+    // never fired the second rocket must keep one common continuation.
+    private void polish(List<List<Control>> paths, int longest) {
+        int span = longest - Plan.BURN + 1;
+        for (int i = 0; i < paths.size() && steps < budget; ) {
+            for (int r = slots - 1, k = i; r >= 0; r--, k /= 2 * span) {
+                delays[r] = 1 + k / span % 2;
+                durations[r] = Plan.BURN + k % span;
+            }
+            var route = paths.get(i);
+            int n = slots == 2 && ignition(route, 1) < 0 ? 2 * span : 1;
+            var better = ease(route);
+            for (int j = 0; j < n; j++) paths.set(i++, better);
+        }
+    }
+
+    private record Turns(int peak, int count, int reversals, double worst) {}
+
+    private Turns turns(List<Control> route, int first) {
+        int peak = -1, count = 0, reversals = 0;
+        double worst = 0;
+        // Contact and the subsequent upright stability check are not turns in flight.
+        int contact = route.size() - task.glideTicks() - 21;
+        for (int i = first; i < contact - 1; i++) {
+            var a = route.get(i - 1).look();
+            var b = route.get(i).look();
+            if (a.equals(b)) continue;
+            var u = Physics.prepare(a).sight();
+            var v = Physics.prepare(b).sight();
+            double cosine = dot(u, v) / sqrt(dot(u, u) * dot(v, v));
+            if (cosine < 0) count++;
+            if (cosine < -sqrt(.75)) reversals++;
+            if (cosine < worst) {
+                worst = cosine;
+                peak = i;
+            }
+        }
+        return new Turns(peak, count, reversals, worst);
+    }
+
+    private List<Control> ease(List<Control> route) {
+        // The first coasting sample, like the ignition sample, still belongs
+        // to the shared prefix. Do not turn earlier even for a known schedule.
+        int first = 0;
+        for (int r = 0; r < slots; r++) {
+            int request = ignition(route, r);
+            if (request < 0) break;
+            first = request + delays[r] + durations[r];
+        }
+        if (first == 0) return route;
+        var old = turns(route, first);
+        if (old.peak < 0) return route;
+        int at = max(first, old.peak - 1);
+        var a = route.get(old.peak - 1).look();
+        var b = route.get(old.peak).look();
+        var middle = new Look(a.yaw() + .5 * IEEEremainder(b.yaw() - a.yaw(), 360), .5 * (a.pitch() + b.pitch()));
+        var state = initial();
+        for (int i = 0; i < route.size(); i++) {
+            // Try holding course two ticks earlier. For a reversal, start
+            // steering one tick sooner instead. Share the unmodified prefix.
+            if (i >= first && i == old.peak - (old.reversals > 0 ? 3 : 2)) {
+                var look = old.reversals > 0 ? middle : route.get(i - 1).look();
+                var early = advance(state, new Control(1, look, Set.of()));
+                if (early != null && nearPad(early.frame)) {
+                    var fresh = improve(early, route, old, first);
+                    if (fresh != route) return fresh;
+                }
+            }
+            var command = i == at ? new Control(1, middle, Set.of()) : route.get(i);
+            state = advance(state, command);
+            if (state == null) break;
+            if (i < at || !nearPad(state.frame)) continue;
+            return improve(state, route, old, first);
+        }
+        return route;
+    }
+
+    private List<Control> improve(Node state, List<Control> route, Turns old, int first) {
+        var end = connect(state);
+        if (end == null || end.frame.tick() > route.size()) return route;
+        var other = controls(end);
+        var next = turns(other, first);
+        return next.count <= old.count && next.reversals <= old.reversals && next.worst > old.worst
+                ? other : route;
+    }
+
+    private static int ignition(List<Control> commands, int rocket) {
+        for (int i = 0; i < commands.size(); i++)
+            if (commands.get(i).actions().contains(IGNITE) && rocket-- == 0) return i + 1;
+        return -1;
+    }
+
+    // Lexicographic order per request: delay first, then duration. Visiting the
+    // latest, longest burn last restores the nominal timing for the next sibling.
+    private boolean branches(List<Control> late, int rocket, int longest, List<List<Control>> paths) {
+        if (late.isEmpty()) return false;
+        if (rocket == slots) {
+            paths.add(late);
+            return true;
+        }
+        int request = ignition(late, rocket);
+        if (request < 0) {
+            if (rocket == 0) return false;
+            // A verified glide is independent of the unused second rocket.
+            paths.addAll(Collections.nCopies(Plan.DELAY * (longest - Plan.BURN + 1), late));
+            return true;
+        }
+        for (int delay = 1; delay <= Plan.DELAY; delay++) {
+            delays[rocket] = delay;
+            durations[rocket] = longest;
+            var main = delay == Plan.DELAY ? late : resume(late, request + delay, true);
+            if (main.isEmpty()) return false;
+            for (int duration = Plan.BURN; duration <= longest; duration++) {
+                durations[rocket] = duration;
+                var path = duration == longest ? main : resume(main, request + delay + duration, false);
+                int mark = paths.size();
+                if (branches(path, rocket + 1, longest, paths)) continue;
+                if (rocket != 0 || slots != 2 || path.isEmpty()) return false;
+                // A short burn is identified by its first missing impulse.
+                // The longest becomes unique upon its final actual impulse.
+                int observed = request + delay + min(duration, longest - 1);
+                if (!retrySecond(path, observed, duration == longest, longest, paths, mark)) return false;
+            }
+        }
+        return true;
+    }
+
+    // A failed second-rocket subtree may have a feasible sibling which
+    // glides longer or never ignites. Keep the first burn's observed prefix.
+    private boolean retrySecond(List<Control> commands, int observed, boolean thrust, int longest,
+                                List<List<Control>> paths, int mark) {
+        int second = ignition(commands, 1);
+        if (observed >= second || steps >= budget) return false;
+        var start = prefix(commands, observed, thrust);
+        if (start == null) return false;
+
+        // First prohibit a second request, then postpone it by one to four
+        // control intervals. Every attempt uses the same remaining work.
+        for (int wait = 0; wait <= 4 && steps < budget; wait++) {
+            paths.subList(mark, paths.size()).clear();
+            delays[1] = Plan.DELAY;
+            durations[1] = longest;
+            int earliest = wait == 0 ? task.limits().ticks() : second - 1 + wait * STRIDE;
+            var candidate = controls(search(start, earliest));
+            if (branches(candidate, 1, longest, paths)) return true;
+        }
+        return false;
     }
 
     private List<Control> resume(List<Control> commands, int observed, boolean earlyStart) {
-        if (observed > commands.size()) return List.of();
+        var state = prefix(commands, observed, earlyStart);
+        if (state == null) return List.of();
+        if (nearPad(state.frame)) {
+            var end = connect(state);
+            if (end != null) return controls(end);
+        }
+        return controls(search(state));
+    }
+
+    private Node prefix(List<Control> commands, int observed, boolean thrust) {
+        if (observed > commands.size()) return null;
         var node = initial();
         for (int i = 0; i < observed; i++) {
             var action = commands.get(i);
             var previous = node.frame;
             node = advance(node, action);
-            if (node == null || node.frame.mode() == Mode.LANDING) return List.of();
+            if (node == null || node.frame.mode() == Mode.LANDING) return null;
             node = rank(node);
             if (i + 1 == observed) {
                 // A rocket changes velocity after displacement. The selected
                 // action and its swept movement are shared at the split itself.
-                if (node.frame.thrust() != earlyStart) return List.of();
-                var other = Physics.glide(previous.velocity(), action.look(), !earlyStart);
-                if (dist(node.frame.velocity(), other.velocity()) <= 2 * NOISE) return List.of();
+                if (node.frame.thrust() != thrust) return null;
+                var other = Physics.glide(previous.velocity(), action.look(), !thrust);
+                if (dist(node.frame.velocity(), other.velocity()) <= 2 * NOISE) return null;
             }
         }
-        if (nearPad(node.frame)) {
-            var end = connect(node);
-            if (end != null) return controls(end);
-        }
-        return controls(search(node));
+        return node;
     }
 
     private ActionSearch(Scenario task, Terrain map, int width, int budget, int[] delays, int[] durations) {
@@ -121,6 +294,7 @@ final class ActionSearch {
         this.map = map.snapshot();
         this.width = width;
         this.budget = budget;
+        slots = delays.length;
         stock = min(delays.length, min(task.gear().rockets(), task.limits().rockets()));
         this.delays = delays;
         this.durations = durations;
@@ -152,7 +326,10 @@ final class ActionSearch {
     }
 
     private Node advance(Node from, Control control) {
-        if (budget - steps < control.ticks()) return null;
+        if (budget - steps < control.ticks()) {
+            shortBudget = true;
+            return null;
+        }
         var world = from.world.fork();
         var frame = from.frame;
         Vec lead = from.lead;
@@ -179,13 +356,20 @@ final class ActionSearch {
             } else if (fire) {
                 lead = Physics.glide(frame.velocity(), control.look(), true).velocity();
             }
-            frame = world.frame(result);
+            var next = world.frame(result);
+            // In a two-rocket tree one ambiguous burnout can invalidate hundreds
+            // of continuations. Prune it before committing to this steering edge.
+            if (screenBurnouts && frame.boostLeft() > 0 && frame.boostLeft() <= durations[rocket] - Plan.BURN) {
+                var coast = Physics.glide(frame.velocity(), control.look(), false);
+                if (dist(next.velocity(), coast.velocity()) <= 2 * NOISE) return null;
+            }
+            frame = next;
         }
         return new Node(world, frame, ignition, lead, from, control, from.index, 0);
     }
 
     private boolean canFire(Replay.Frame f) {
-        return f.requested() < stock && !f.pending() && !f.awaitingThrust() && f.boostLeft() == 0
+        return f.requested() < min(stock, slots) && !f.pending() && !f.awaitingThrust() && f.boostLeft() == 0
                 && !Cruise.mayLeaveOwner(f.velocity().scale(Plan.DELAY));
     }
 
@@ -280,17 +464,22 @@ final class ActionSearch {
         if (root.frame.result() != Replay.Result.RUNNING || stock == 0) return null;
         var jump = advance(root, new Control(1, new Look(0, 0), Set.of(JUMP)));
         if (jump == null || !canFire(jump.frame)) return null;
-        guide();
-        return path.isEmpty() ? null : search(jump);
+        if (path.isEmpty()) guide();
+        noGuide = path.isEmpty();
+        return noGuide ? null : search(jump);
     }
 
     private Node search(Node start) {
+        return search(start, 0);
+    }
+
+    private Node search(Node start, int earliest) {
         List<Node> beam = List.of(start);
         for (int layer = 0; layer < LAYERS && !beam.isEmpty() && steps < budget; layer++) {
             var children = new ArrayList<Node>();
             for (var node : beam) {
                 if (node.frame.mode() == Mode.GLIDE) expand(node, false, children);
-                if (canFire(node.frame)) expand(node, true, children);
+                if (node.frame.tick() >= earliest && canFire(node.frame)) expand(node, true, children);
             }
             children.sort(Comparator.comparingDouble(Node::score).reversed());
             beam = new ArrayList<>();

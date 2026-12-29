@@ -4,6 +4,9 @@ import static elytraverse.core.KineticReplay.*;
 import static elytraverse.core.Terrain.*;
 import static java.lang.Math.abs;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** A high offset aperture forces the flyer to leave the direct line and turn back. */
 final class KineticChecks {
     private static final int BUDGET = 165_000;
@@ -47,11 +50,87 @@ final class KineticChecks {
             var shortfall = ActionSearch.branch(task, gate.map(Block.AIR), 16, batch.steps() - 1);
             require(shortfall.paths().isEmpty() && shortfall.steps() < batch.steps(), "partial branch budget");
         }
-        var policy = compile(task, gate.map(Block.AIR), batch.paths());
-        for (int i = 0; i < count; i++) {
-            var reached = policy.fly(task, gate.map(Block.AIR), Timing.single(i, count));
-            require(reached.status().equals("SUCCESS") && reached.rockets() == 1, "branch " + i + " " + reached);
+        var stats = verify(task, gate.map(Block.AIR), gate.map(Block.AIR), batch.paths(), count, (t, e) -> {});
+        require(stats.used1() == count, "unexpected second ignition");
+    }
+
+    private static void reject(Gate gate, List<List<Scenario.Control>> paths) {
+        try {
+            compile(gate.task(), gate.map(Block.AIR), paths);
+        } catch (AssertionError expected) {
+            return;
         }
+        throw new AssertionError("accepted incomplete or clairvoyant policy");
+    }
+
+    private static void twin(boolean extraImpulse) {
+        var gate = new Gate(52, 8);
+        var task = gate.task();
+        int n = extraImpulse ? 26 : 24;
+        var batch = ActionSearch.twin(task, gate.map(Block.AIR), 1, BUDGET, extraImpulse);
+        var paths = batch.paths();
+        require(batch.steps() <= BUDGET && paths.size() == n * n, "incomplete timing product");
+        var before = new ArrayList<Outcome>();
+        var stats = verify(task, gate.map(Block.AIR), gate.map(Block.AIR), paths, n * n, (t, e) -> before.add(e));
+        require(stats.used1() > 0 && stats.used2() > 0 && stats.used2() % n == 0
+                && stats.minGap() > 2 * Guidance.NOISE, "invalid timing product " + stats);
+        if (extraImpulse) return;
+        var capped = ActionSearch.tree(task, gate.map(Block.AIR), 1, batch.steps(), false, 2, true);
+        require(capped.paths().equals(paths) && capped.steps() <= batch.steps(), "changed without spare budget");
+        var smooth = ActionSearch.tree(task, gate.map(Block.AIR), 1, BUDGET, false, 2, true);
+        var history = before.iterator();
+        var after = verify(task, gate.map(Block.AIR), gate.map(Block.AIR), smooth.paths(), n * n, (t, end) -> {
+            var old = history.next();
+            require(end.turns90() <= old.turns90() && end.ticks() <= old.ticks() && end.rockets() == old.rockets(),
+                    "polished branch regressed");
+        });
+        require(smooth.steps() <= BUDGET && after.totalTurns90() < stats.totalTurns90(), "no turn improvement");
+
+        var shortfall = ActionSearch.twin(task, gate.map(Block.AIR), 1, batch.steps() - 1, false);
+        require(shortfall.status() == ActionSearch.Status.STEP_LIMIT && shortfall.paths().isEmpty()
+                && shortfall.steps() < batch.steps(), "partial second-rocket budget");
+        reject(gate, paths.subList(0, paths.size() - 1));
+
+        // Delay 1, burn 20 requires another rocket. The slightly different
+        // command still lands, but is chosen before the second burn can differ.
+        var altered = new ArrayList<>(paths);
+        var path = new ArrayList<>(paths.get(1));
+        int request = 0;
+        for (int i = 0; i < path.size(); i++)
+            if (path.get(i).actions().contains(Scenario.Action.IGNITE)) request = i + 1;
+        var c = path.get(request);
+        var look = new Physics.Look(c.look().yaw() + .5, c.look().pitch());
+        path.set(request, new Scenario.Control(1, look, c.actions()));
+        var landing = fixed(task, gate.map(Block.AIR), Timing.branch(1, n * n), path);
+        require(landing.rockets() == 2 && landing.status().equals("SUCCESS"), "invalid counterexample");
+        altered.set(1, path);
+        reject(gate, altered);
+    }
+
+    private static void staged() {
+        // Waiting before the second ignition recovers the short gate. Trying
+        // a single rocket first avoids the entire second timing product.
+        var shortGate = new Gate(74, 4);
+        var shortTask = shortGate.task();
+        var pair = ActionSearch.twin(shortTask, shortGate.map(Block.AIR), 1, BUDGET, true);
+        var both = verify(shortTask, shortGate.map(Block.AIR), shortGate.map(Block.AIR),
+                pair.paths(), 26 * 26, (t, e) -> {});
+        require(both.used2() > 0, "missing second ignition");
+        var single = ActionSearch.staged(shortTask, shortGate.map(Block.AIR), 1, BUDGET, true, true);
+        var one = verify(shortTask, shortGate.map(Block.AIR), shortGate.map(Block.AIR), single.paths(), 26, (t, e) -> {});
+        require(single.slots() == 1 && one.used1() == 26, "expanded unused rocket");
+
+        // A more distant gate needs the second search. Its budget includes the
+        // attempts spent on the unsuccessful single-rocket tree.
+        var far = new Gate(104, 2);
+        var task = far.task();
+        int budget = 400_000;
+        var result = ActionSearch.staged(task, far.map(Block.AIR), 1, budget, false, false);
+        var stats = verify(task, far.map(Block.AIR), far.map(Block.AIR), result.paths(), 24 * 24, (t, e) -> {});
+        require(result.slots() == 2 && result.steps() <= budget && stats.used2() > 0, "missing second stage");
+        var shortfall = ActionSearch.staged(task, far.map(Block.AIR), 1, result.steps() - 1, false, false);
+        require(shortfall.status() == ActionSearch.Status.STEP_LIMIT && shortfall.paths().isEmpty()
+                && shortfall.steps() < result.steps(), "second stage reset budget");
     }
 
     static void check() {
@@ -77,6 +156,9 @@ final class KineticChecks {
         require(incomplete.paths().isEmpty(), "accepted incomplete branches");
         branches(gate, false);
         branches(gate, true);
+        twin(false);
+        twin(true);
+        staged();
 
         var longer = new Gate(64, 12);
         var mixed = new Timing(new int[]{2, 1}, new int[]{20, 31});

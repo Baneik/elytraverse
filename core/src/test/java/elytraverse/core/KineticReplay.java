@@ -3,6 +3,7 @@ package elytraverse.core;
 import static elytraverse.core.Scenario.*;
 
 import java.util.*;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -31,11 +32,23 @@ final class KineticReplay {
             int count = total / 2;
             return repeat(1, 1 + index / count, Plan.BURN + index % count);
         }
+
+        // Rows vary the second rocket first. A path ending after one ignition
+        // must still be executable for every assignment to the unused rocket.
+        static Timing branch(int index, int total) {
+            if (total == 24 || total == 26) return single(index, total);
+            if (total != 24 * 24 && total != 26 * 26) throw new AssertionError("incomplete timing table: " + total);
+            int stride = total == 24 * 24 ? 24 : 26;
+            var first = single(index / stride, stride);
+            var second = single(index % stride, stride);
+            return new Timing(new int[]{first.delays[0], second.delays[0]},
+                    new int[]{first.durations[0], second.durations[0]});
+        }
     }
 
-    record Outcome(String status, int ticks, int rockets) {
-        Outcome(String status, Replay.Frame frame) {
-            this(status, frame.tick(), frame.requested());
+    record Outcome(String status, int ticks, int rockets, double maxTurn, int turns90, int enRoute90) {
+        Outcome(String status, int ticks, int rockets) {
+            this(status, ticks, rockets, 0, 0, 0);
         }
     }
 
@@ -43,15 +56,22 @@ final class KineticReplay {
         var world = new Replay(task, terrain);
         var frame = world.initial();
         int ignition = -1000, delay = 0, burn = 0;
+        int turns90 = 0, enRoute90 = 0;
+        double maxTurn = 0;
+        String stopped = null;
         Vec lead = null;
         while (frame.result() == Replay.Result.RUNNING) {
             var c = next.get();
-            if (c == null) return new Outcome(frame.tick() == 0 ? "NO_PLAN" : "INPUT_END", frame);
+            if (c == null) {
+                stopped = frame.tick() == 0 ? "NO_PLAN" : "INPUT_END";
+                break;
+            }
             if (c.ticks() != 1) throw new AssertionError("unexpanded control");
             boolean fire = c.actions().contains(Action.IGNITE);
             if (fire) {
-                if (frame.requested() >= actual.delays.length) return new Outcome("NO_TIMING", frame);
-                if (Cruise.mayLeaveOwner(frame.velocity().scale(Plan.DELAY))) return new Outcome("DETACHED", frame);
+                if (frame.requested() >= actual.delays.length) stopped = "NO_TIMING";
+                else if (Cruise.mayLeaveOwner(frame.velocity().scale(Plan.DELAY))) stopped = "DETACHED";
+                if (stopped != null) break;
                 ignition = frame.tick() + 1;
                 delay = actual.delays[frame.requested()];
                 burn = actual.durations[frame.requested()];
@@ -66,10 +86,22 @@ final class KineticReplay {
             } else if (fire) {
                 lead = Physics.glide(frame.velocity(), c.look(), true).velocity();
             }
+            var previous = frame;
             frame = world.frame(result);
+            if (previous.mode() == Mode.GLIDE && frame.mode() == Mode.GLIDE && previous.look() != frame.look()) {
+                Vec a = Physics.prepare(previous.look()).sight(), b = Physics.prepare(frame.look()).sight();
+                double dot = Guidance.dot(a, b);
+                double cosine = dot / (Guidance.dist(a, Vec.ZERO) * Guidance.dist(b, Vec.ZERO));
+                maxTurn = Math.max(maxTurn, Math.toDegrees(Math.acos(Math.clamp(cosine, -1, 1))));
+                if (dot < 0) {
+                    turns90++;
+                    if (task.target().distance(previous.position()) > 16) enRoute90++;
+                }
+            }
             if (result == Replay.Result.RUNNING) observe.accept(frame.velocity());
         }
-        return new Outcome(frame.result().name(), frame);
+        return new Outcome(stopped == null ? frame.result().name() : stopped, frame.tick(), frame.requested(),
+                maxTurn, turns90, enRoute90);
     }
 
     static Outcome fixed(Scenario task, Terrain terrain, Timing actual, List<Control> controls) {
@@ -82,15 +114,26 @@ final class KineticReplay {
     static final class Policy {
         private Control action;
         private final Map<Vec, Policy> edges = new HashMap<>();
+        private double gap = Double.POSITIVE_INFINITY;
+
+        Control action() { return action; }
+
+        double minGap() {
+            double min = gap;
+            for (var child : edges.values()) min = Math.min(min, child.minGap());
+            return min;
+        }
 
         private Policy learn(Vec v) {
-            for (var other : edges.keySet())
-                if (!v.equals(other) && Guidance.dist(v, other) <= 2 * Guidance.NOISE)
-                    throw new AssertionError("ambiguous observation");
+            for (var other : edges.keySet()) {
+                if (v.equals(other)) continue;
+                gap = Math.min(gap, Guidance.dist(v, other));
+                if (gap <= 2 * Guidance.NOISE) throw new AssertionError("ambiguous observation");
+            }
             return edges.computeIfAbsent(v, key -> new Policy());
         }
 
-        private Policy select(Vec v) {
+        Policy select(Vec v) {
             for (var edge : edges.entrySet())
                 if (Guidance.dist(v, edge.getKey()) <= Guidance.NOISE) return edge.getValue();
             return null;
@@ -104,12 +147,13 @@ final class KineticReplay {
     }
 
     static Policy compile(Scenario task, Terrain view, List<List<Control>> paths) {
-        if (paths.size() != 24 && paths.size() != 26) throw new AssertionError("incomplete single-rocket policy");
+        if (paths.isEmpty()) throw new AssertionError("empty timing table");
         var root = new Policy();
         for (int i = 0; i < paths.size(); i++) {
+            var timing = Timing.branch(i, paths.size());
             var controls = paths.get(i).iterator();
             Policy[] cursor = {root};
-            var result = run(task, view, Timing.single(i, paths.size()), () -> {
+            var result = run(task, view, timing, () -> {
                 if (!controls.hasNext()) return null;
                 var c = controls.next();
                 var decision = cursor[0];
@@ -117,9 +161,39 @@ final class KineticReplay {
                     throw new AssertionError("different controls before distinguishable velocity");
                 return decision.action = c;
             }, v -> cursor[0] = cursor[0].learn(v));
-            if (!result.status.equals("SUCCESS") || controls.hasNext() || result.rockets != 1)
+            if (!result.status.equals("SUCCESS") || controls.hasNext() || result.rockets < 1)
                 throw new AssertionError("invalid branch " + i + " " + result);
         }
         return root;
+    }
+
+    record Summary(int used1, int used2, int minTicks, int maxTicks, double maxTurn,
+                   int maxTurns90, int maxEnRoute90, double minGap, int totalTurns90) {}
+
+    static Summary verify(Scenario task, Terrain view, Terrain truth, List<List<Control>> paths,
+                          int expected, BiConsumer<Timing, Outcome> output) {
+        if (paths.size() != expected) throw new AssertionError("missing branch");
+        // Share only immutable voxel data. The two caches are independent, and
+        // each timing still starts a fresh replay and a fresh policy cursor.
+        task.requireStaticTask();
+        var policy = compile(task, view.snapshot(), paths);
+        var world = truth.snapshot();
+        int used1 = 0, min = Integer.MAX_VALUE, max = 0, turns = 0, enRoute = 0, total = 0;
+        double angle = 0;
+        for (int i = 0; i < expected; i++) {
+            var actual = Timing.branch(i, expected);
+            var end = policy.fly(task, world, actual);
+            if (!end.status.equals("SUCCESS") || end.ticks != paths.get(i).size())
+                throw new AssertionError("unverified observation branch " + i + " " + end);
+            if (end.rockets == 1) used1++;
+            min = Math.min(min, end.ticks);
+            max = Math.max(max, end.ticks);
+            turns = Math.max(turns, end.turns90);
+            total += end.turns90;
+            enRoute = Math.max(enRoute, end.enRoute90);
+            angle = Math.max(angle, end.maxTurn);
+            output.accept(actual, end);
+        }
+        return new Summary(used1, expected - used1, min, max, angle, turns, enRoute, policy.minGap(), total);
     }
 }

@@ -13,11 +13,24 @@ import java.util.*;
  * timings. BLIND, FIXED and MIXED replay the same 2/20 plan used for BASELINE.
  * ROLLING replans after observed divergence, with a separate budget per search.
  * BRANCH must cover all single-rocket timings by observing the resulting velocity.
- * BRANCH32 also tests an extra impulse after the longest nominal burn.
+ * TWIN covers both rockets independently, including paths that use only one.
+ * STAGED spends one budget on a single-rocket tree followed by TWIN if needed.
+ * The 32 variants add an impulse after the longest nominal burn.
  */
 final class KineticValidation {
     private static final int BUDGET = 165_000;
-    private enum Profile { BASELINE, ORACLE, BLIND, FIXED, MIXED, BRANCH, BRANCH32, ROLLING }
+    private static final boolean SUMMARY = Boolean.getBoolean("kinetic.summary");
+    private static final boolean SMOOTH = Boolean.getBoolean("kinetic.smooth");
+    private enum Profile {
+        BASELINE, ORACLE, BLIND, FIXED, MIXED, ROLLING, BRANCH, BRANCH32, TWIN, TWIN32, STAGED, STAGED32;
+
+        boolean twin() { return this == TWIN || this == TWIN32; }
+        boolean staged() { return this == STAGED || this == STAGED32; }
+        boolean tree() { return twin() || staged() || this == BRANCH || this == BRANCH32; }
+        int budget() {
+            return tree() ? Integer.getInteger("kinetic.budget", twin() || staged() ? 3_000_000 : BUDGET) : BUDGET;
+        }
+    }
     private final CavernStudy data;
     private final int window, id, width;
     private final Scenario task;
@@ -53,7 +66,7 @@ final class KineticValidation {
     }
 
     private void row(Profile profile, Timing actual, Outcome end, int steps, int searches, int peak, int reads) {
-        if (peak > BUDGET) throw new AssertionError("exceeded per-search budget");
+        if (peak > profile.budget()) throw new AssertionError("exceeded per-search budget");
         var delays = actual.delays();
         var durations = actual.durations();
         System.out.printf(Locale.ROOT, "%d,%d,%s,%d,%s,%d,%d,%d,%d,%s,%d,%d,%d,%d,%d,%d%n",
@@ -79,18 +92,30 @@ final class KineticValidation {
     }
 
     private void branch(Profile profile) {
-        boolean extra = profile == Profile.BRANCH32;
+        boolean extra = profile == Profile.BRANCH32 || profile == Profile.TWIN32 || profile == Profile.STAGED32;
+        int budget = profile.budget();
+        var batch = profile.staged() ? ActionSearch.staged(task, view(), width, budget, extra, SMOOTH)
+                : ActionSearch.tree(task, view(), width, budget, extra, profile.twin() ? 2 : 1, SMOOTH);
+        if (batch.steps() > budget) throw new AssertionError("exceeded tree budget");
+        if (batch.paths().isEmpty() == (batch.status() == ActionSearch.Status.SUCCESS))
+            throw new AssertionError("inconsistent search result");
         int count = extra ? 26 : 24;
-        var batch = ActionSearch.branch(task, view(), width, BUDGET, extra);
+        if (batch.slots() == 2) count *= count;
         int cost = reads;
-        if (!batch.paths().isEmpty() && batch.paths().size() != count) throw new AssertionError("missing branch");
-        var policy = batch.paths().isEmpty() ? null : compile(task, view(), batch.paths());
-        for (int i = 0; i < count; i++) {
-            var actual = Timing.single(i, count);
-            var end = policy == null ? new Outcome("NO_PLAN", 0, 0) : policy.fly(task, truth(), actual);
-            if (policy != null && !end.status().equals("SUCCESS"))
-                throw new AssertionError("unverified observation branch " + end);
-            row(profile, actual, end, batch.steps(), 1, batch.steps(), cost);
+        var stats = batch.paths().isEmpty() ? null : verify(task, view(), truth(), batch.paths(), count,
+                (actual, end) -> {
+                    if (!SUMMARY) row(profile, actual, end, batch.steps(), 1, batch.steps(), cost);
+                });
+        if (SUMMARY) {
+            if (stats == null) stats = new Summary(0, 0, 0, 0, 0, 0, 0, 0, 0);
+            System.out.printf(Locale.ROOT, "%d,%d,%s,%d,%s,%s,%d,%d,%d,%d,%d,%d,%s,%d,%d,%s,%d,%d,%d,%d%n",
+                    id, window, Physics.MODEL, width, profile, batch.status(), count, stats.used1() + stats.used2(),
+                    stats.used1(), stats.used2(), stats.minTicks(), stats.maxTicks(), stats.maxTurn(),
+                    stats.maxTurns90(), stats.maxEnRoute90(), stats.minGap(), batch.steps(), budget, cost, stats.totalTurns90());
+        } else if (stats == null) {
+            for (int i = 0; i < count; i++)
+                row(profile, Timing.branch(i, count), new Outcome("NO_PLAN", 0, 0),
+                        batch.steps(), 1, batch.steps(), cost);
         }
     }
 
@@ -109,7 +134,7 @@ final class KineticValidation {
             if (blind == null && (profile == Profile.BASELINE || profile == Profile.BLIND
                     || profile == Profile.FIXED || profile == Profile.MIXED)) blind = plan(nominal);
             switch (profile) {
-                case BRANCH, BRANCH32 -> branch(profile);
+                case BRANCH, BRANCH32, TWIN, TWIN32, STAGED, STAGED32 -> branch(profile);
                 case BASELINE -> replay(profile, blind, nominal);
                 case ORACLE, BLIND, ROLLING -> {
                     for (int delay = 1; delay <= 2; delay++) {
@@ -140,7 +165,12 @@ final class KineticValidation {
         int window = Integer.parseInt(args[1]), width = Integer.parseInt(args[3]);
         if (window < 0 || width < 1) throw new IllegalArgumentException("invalid window or width");
         var profiles = Arrays.stream(args).skip(4).map(Profile::valueOf).toList();
-        System.out.println("id,window,model,width,profile,delay,burn,nextDelay,nextBurn,result,ticks,rockets,steps,searches,peak,reads");
+        if (SUMMARY && !profiles.stream().allMatch(Profile::tree))
+            throw new IllegalArgumentException("kinetic.summary requires a BRANCH, TWIN or STAGED profile");
+        System.out.println(SUMMARY
+                ? "id,window,model,width,profile,result,total,success,used1,used2,minTicks,maxTicks,maxTurn,"
+                        + "maxTurns90,maxEnRoute90,minGap,steps,budget,reads,totalTurns90"
+                : "id,window,model,width,profile,delay,burn,nextDelay,nextBurn,result,ticks,rockets,steps,searches,peak,reads");
         for (var id : args[2].split(","))
             new KineticValidation(data, window, Integer.parseInt(id), width).test(profiles);
     }

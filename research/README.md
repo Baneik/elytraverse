@@ -25,6 +25,7 @@ java -Xmx768m -cp build/classes elytraverse.core.Checks
 ```sh
 java -Xmx512m -cp build/classes elytraverse.core.KineticValidation snapshot.gz 96 0,1 16 BASELINE ORACLE BLIND ROLLING
 java -Xmx512m -cp build/classes elytraverse.core.KineticValidation snapshot.gz 96 0 3 BRANCH BRANCH32
+java -Xmx512m -Dkinetic.summary=true -Dkinetic.budget=3000000 -cp build/classes elytraverse.core.KineticValidation snapshot.gz 96 0,1 6 BRANCH32 TWIN32 STAGED32
 ```
 
 快照后依次指定水平半径、逗号分隔的样本索引、每层最多保留的候选状态数 `width` 和一个或多个模式。搜索窗口固定在起点，X、Z 各向延伸指定格数，填 0 使用完整快照。独立回放始终使用完整快照。
@@ -37,8 +38,16 @@ java -Xmx512m -cp build/classes elytraverse.core.KineticValidation snapshot.gz 9
 | `FIXED`、`MIXED` | 用基准操纵遍历首枚延迟 1–2 拍、燃烧 20–31 拍的 24 种组合。后续每枚在 `FIXED` 中沿用首枚时序，在 `MIXED` 中改用延迟 `3 − delay`、燃时 `51 − burn`。 |
 | `ROLLING` | 按延迟 2 拍、燃烧 31 拍预测。回放两组抽样时，若观测速度能确认提前生效或熄火，则重算后续动作，途中仍可能失去路线。 |
 | `BRANCH`、`BRANCH32` | 限用一枚烟花，一次搜索须覆盖全部 24 种时序。`BRANCH32` 另测多一拍推力，共 26 种。观测速度能区分分支后才允许采用不同操纵。 |
+| `TWIN`、`TWIN32` | 最多两枚。分别覆盖 24 × 24 和 26 × 26 种独立时序。若第二枚的任一时序无法安全接续，回到已确认第一枚燃时的状态，尝试滑翔到达或推迟第二次点火。 |
+| `STAGED`、`STAGED32` | 先用一枚搜索，提前排除推进和熄火后速度太接近的动作。单枚方案完整时直接返回，否则在剩余预算内尝试双枚。 |
 
-CSV 中 `steps`、`searches`、`peak` 分别记录累计搜索步数、搜索次数和单次峰值。每次搜索最多 165,000 步，地形读取另计为 `reads`。同一方案的多行回放会重复列出搜索开销，不能累加。
+CSV 中 `steps`、`searches`、`peak` 分别记录累计搜索步数、搜索次数和单次峰值。默认每次搜索最多 165,000 步，双枚和分阶段模式默认整棵树共用 3,000,000 步。用 `-Dkinetic.budget=步数` 给各分支模式设置相同上限。地形读取另计为 `reads`，独立验证不计入搜索。多行回放重复列出同一方案的搜索开销，不能累加。
+
+只对比分支模式时，`-Dkinetic.summary=true` 按样本和模式各输出一行。`total` 是时序组合数，`used1`、`used2` 按实际点火次数分组。双枚表中未点第二枚的相同航迹会随第二枚的假定时序重复。统计通过的航线时，按地图和起终点去重。所有分支都必须依据已观测到的速度选择动作，并在独立回放中站稳，才算整组成功。
+
+摘要按最后尝试的阶段区分未取得几何引导（`NO_GUIDE`）、未找到最晚生效且最长燃时下的初始航迹（`NO_NOMINAL`）、未覆盖全部可观测分支（`NO_CONTINUATION`）和触及步数上限（`STEP_LIMIT`）。这些结果都不能证明航线无法飞行。
+
+加入 `-Dkinetic.smooth=true` 可用完整分支搜索的剩余预算平滑滑翔末段。只有在最后一枚烟花已确认熄火后才调整朝向，并重新计算落地。比较相同模式、样本和预算的 `totalTurns90`（所有时序中超过 90° 的转向总次数）与 `maxTurn`（最大单拍转角），同时留意 `steps` 的变化。
 
 `NO_PLAN` 表示起飞前没找到方案，不能据此判定洞穴不连通。`INPUT_END` 表示途中没有后续操纵，`AMBIGUOUS` 表示观测速度不足以区分状态。只有 `SUCCESS` 表示该次回放在目标站稳。
 
