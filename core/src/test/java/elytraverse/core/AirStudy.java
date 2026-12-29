@@ -100,6 +100,27 @@ public final class AirStudy {
     static void check() {
         run(2, 1, 0, true);
         run(3, 2, 8, true);
+        resumeClimb();
+    }
+
+    private static void resumeClimb() {
+        // Redirect after a 29-tick burn. High horizontal speed delays the
+        // next safe request until the first climb has almost run out of room.
+        var start = new Start(Mode.GLIDE, new Vec(.5, 158.40531, 39.42162),
+                new Vec(0, -.031556, 1.672648), new Physics.Look(0, 0));
+        var goal = new Target("pad", new Vec(.5, 245, 142.5), .16, 0);
+        var input = task(start, goal, 1600, 5);
+        var estimate = new Cruise(input, new Terrain(BOUNDS), 1).estimate();
+        if (!estimate.enough() || estimate.rockets() != 2)
+            throw new AssertionError("redirect climb " + estimate);
+        var shortfall = new Cruise(task(start, goal, 1600, 1), new Terrain(BOUNDS), 1).estimate();
+        if (shortfall.enough()) throw new AssertionError("unfunded climb " + shortfall);
+        for (int delay = 1; delay <= 2; delay++)
+            for (int offset = 0; offset < 12; offset++) {
+                var result = fly(input, 1, delay, offset, 1);
+                if (result.end.result() != SUCCESS || result.end.requested() != 2)
+                    throw new AssertionError("redirect landing " + delay + "/" + offset + " " + result);
+            }
     }
 
     private static void run(int tier, int delay, int offset, boolean regression) {

@@ -284,7 +284,8 @@ public final class Cruise {
         var f = sim.initial();
         int ignition = -1000;
         while (f.result() == Replay.Result.RUNNING) {
-            if (task.target().distance(f.position()) < 1
+            double distance = task.target().distance(f.position());
+            if (distance < 1
                     && f.position().y() > task.target().center().y() + 1) {
                 int ticks =
                         f.tick()
@@ -303,7 +304,15 @@ public final class Cruise {
                 if (ignite && !stock(f)) return new Estimate(f.tick(), f.requested(), "ESTIMATE_SPENT");
                 c = route.command(f, ignite);
             } else if (launch != null && launch.active(f)) c = launch.command(f);
-            else c = guide(f, Power.AUTO, 0, MANEUVER_PITCH, Relief.CLEAR);
+            else {
+                // A fast redirect can defer ignition until the approach.
+                // Once the climb falls short, charge for another impulse:
+                // the open-air estimate has no landing guide to request it.
+                boolean climb = f.mode() == Mode.GLIDE && distance <= APPROACH_RADIUS
+                        && f.position().y() < task.target().center().y() && f.velocity().y() <= 0
+                        && canIgnite(f);
+                c = guide(f, climb ? Power.BOOST : Power.AUTO, 0, MANEUVER_PITCH, Relief.CLEAR);
+            }
             if (c.actions().contains(IGNITE)) ignition = f.tick() + 1;
             int age = f.tick() + 1 - ignition;
             f =
