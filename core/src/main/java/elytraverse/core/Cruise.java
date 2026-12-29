@@ -1908,6 +1908,7 @@ public final class Cruise {
                 }
             }
             maze = null;
+            mazeFrontier = false;
             return false;
         } finally {
             visibleLimit = 0;
@@ -2041,6 +2042,26 @@ public final class Cruise {
         return forecastWork >= limit ? Outlook.BUDGET : Outlook.UNCERTAIN;
     }
 
+    // Before a retreat from a provisional exit, check the newly visible
+    // floor and its connections while an unpowered diversion is still possible.
+    private boolean strandedAtExit(Control command) {
+        if (!mazeFrontier) return false;
+        // After handoff the last leg is gone, but its replacement may still be missing.
+        if (maze != null ? !maze.last() : !extending || corridor != null) return false;
+        var p = frame.position();
+        var goal = task.target().center();
+        var frontier = maze == null ? p : corridor.endpoint();
+        var heading = Physics.prepare(command.look()).sight();
+        if (Guidance.dot(heading, goal.add(p.scale(-1))) >= 0
+                || maze != null && Guidance.dot(heading, frontier.add(p.scale(-1))) >= 0
+                || !Corridor.separated(map, p, goal)) return false;
+        var view = map.snapshot();
+        return Corridor.search(view, frame, goal, false, false) == null
+                && Corridor.search(view, frame, goal, true, false) == null
+                && Corridor.detour(view, frame, goal) == null
+                && Maze.find(view, frontier, Corridor.mazeApproach(view, goal)).isEmpty();
+    }
+
     private Decision monitor(Decision d, boolean preview) {
         if (d.command() == null || !seen || frame.mode() != Mode.GLIDE || awaitingCoast()
                 || !arrival.isEmpty() || exit != null || endurance != null || !stock(frame)) return d;
@@ -2050,6 +2071,8 @@ public final class Cruise {
         // there is still room to land, even before the last ignition is due.
         boolean reserve = covered && remainingRockets(frame) == 1;
         boolean last = ignite && reserve;
+        // Keep the verified escape command if no alternate can be proven.
+        if (ignite && !last && strandedAtExit(d.command())) seekAlternate = true;
         boolean rolling = (extending || reserve)
                 && (checkedBurn != frame.requested() || frame.tick() >= nextForecast);
         if (!last && (ignite || !rolling && (!contactAhead || brakeEarly))) return d;
@@ -2425,6 +2448,7 @@ public final class Cruise {
             var refusal = extend(goal, finalVisible, !trial && !predicting && !wholeRoute, ground);
             if (refusal != null) return refusal;
         }
+        if (maze == null && corridor != null) mazeFrontier = false;
         if (corridor != null && corridor.reachedSky(map, frame.position())) {
             corridor = null;
             ceiling = Double.POSITIVE_INFINITY;

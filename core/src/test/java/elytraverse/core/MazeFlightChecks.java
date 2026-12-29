@@ -44,29 +44,32 @@ final class MazeFlightChecks {
         return frame;
     }
 
-    private static Block passage(Cell c) {
+    private static Block passage(Cell c, boolean upper) {
         int x = c.x(), y = c.y(), z = c.z();
-        if (y == 63 && abs(x) <= 1 && abs(z - 148) <= 1) return PAD;
+        if (y == (upper ? 83 : 63) && abs(x) <= 1 && abs(z - 148) <= 1) return PAD;
+        // The upper pad is beyond the initial window and has no connecting shaft.
+        if (upper && y >= 84 && y < 96) return Block.AIR;
+        if (upper && z > 91) return WALL;
         if (y < 64 || y >= 76 || x < -12 || x > 44 || z < -12 || z > 168) return WALL;
         if (z >= 20 && z <= 80 && (x < 23 || x >= 40)) return WALL;
         return Block.AIR;
     }
 
-    private static void rolling() {
+    private static void rolling(boolean upper) {
         var task = Scenario.parseTask("""
                 flight 1
                 known -128 0 -128 512 256 512
                 start GROUND 0.5 64 0.5 0 0 0 0 0
                 gear 428 8 0
-                target pad 0.5 64 148.5 0.6 0
+                target pad 0.5 %d 148.5 0.6 0
                 limits 1200 8 0.35 0.2
                 transition 2
-                """);
+                """.formatted(upper ? 84 : 64));
         var center = new Vec[] {task.start().position()};
         var window = new Terrain(task.known(), c -> abs(c.x() - floor(center[0].x())) > 80
-                || abs(c.z() - floor(center[0].z())) > 80 ? Block.UNKNOWN : passage(c));
+                || abs(c.z() - floor(center[0].z())) > 80 ? Block.UNKNOWN : passage(c, upper));
         var pilot = new Cruise(task, window, 1);
-        var real = new Replay(task, new Terrain(task.known(), MazeFlightChecks::passage));
+        var real = new Replay(task, new Terrain(task.known(), c -> passage(c, upper)));
         var frame = real.initial();
         boolean handedOff = false, seen = false;
         int fire = -1000;
@@ -86,10 +89,19 @@ final class MazeFlightChecks {
             }
             if (!d.targetKnown() && pilot.mazeLeg() == 0) handedOff = true;
             seen |= d.targetKnown();
+            if (pilot.seekAlternate()) {
+                require(upper && handedOff && d.targetKnown() && command.actions().contains(Action.IGNITE),
+                        "expected a checked escape at the sealed exit");
+                var glide = new Start(Mode.GLIDE, frame.position(), frame.velocity(), frame.look());
+                var backup = Diversion.find(task, pilot.frame(), pilot.ignitionHoldUntil(), glide, 428,
+                        c -> window.at(c.x(), c.y(), c.z()));
+                require(backup.route() != null, "too late to land below the sealed exit");
+                return;
+            }
             if (command.actions().contains(Action.IGNITE)) fire = frame.tick() + 1;
             frame = step(real, pilot, command, frame.tick() + 1 - fire, 1, 23);
         }
-        require(handedOff && seen && frame.result() == Replay.Result.SUCCESS && frame.stable() == 20,
+        require(!upper && handedOff && seen && frame.result() == Replay.Result.SUCCESS && frame.stable() == 20,
                 "missed rolling handoff or landing " + frame);
     }
 
@@ -136,7 +148,8 @@ final class MazeFlightChecks {
     }
 
     static void check() {
-        rolling();
+        rolling(false);
+        rolling(true);
         for (int delay : new int[] {1, 2})
             for (int duration : new int[] {20, 31}) fly(delay, duration, null);
         for (var barrier : List.of(WALL, Block.UNKNOWN)) {
