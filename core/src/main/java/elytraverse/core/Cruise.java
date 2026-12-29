@@ -433,7 +433,9 @@ public final class Cruise {
         if (alternative == 0 && turnRoom && f.boostLeft() > 0 && d <= APPROACH_RADIUS) {
             double heading = bearing(v);
             if (wideTurn) {
-                double turn = IEEEremainder(bearing(delta) - heading, 2 * PI);
+                // Under a low deck start bending at the projected stopping point.
+                // Waiting until we pass the pad can cost another burn to return.
+                double turn = IEEEremainder((layered ? yaw : bearing(delta)) - heading, 2 * PI);
                 yaw = heading + clamp(turn, -ARC_STEER, ARC_STEER);
             } else if (delta.x() * v.x() + delta.z() * v.z() < BRAKING_TICKS * s * s) {
                 yaw = heading + copySign(PI / 2, delta.x() * v.z() - delta.z() * v.x());
@@ -1733,7 +1735,11 @@ public final class Cruise {
         }
         turnRoom = seen && (!Double.isFinite(ceiling)
                 || frame.position().y() - goal.y() > DESCENT_RESERVE) && hasTurnRoom(goal, 2);
-        wideTurn = turnRoom && hasTurnRoom(goal, 7);
+        // After clearing the passage there may be ample lateral space even
+        // though the roof prevents climbing to the usual descent reserve.
+        wideTurn = (turnRoom || layered && seen && !following(frame.position(), distance))
+                && hasTurnRoom(goal, 7);
+        turnRoom |= wideTurn;
         if (exit != null) {
             // Recheck the whole remaining departure against the current snapshot.
             if (!ground && exit.active(frame)) {

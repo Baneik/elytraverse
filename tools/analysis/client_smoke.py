@@ -19,7 +19,8 @@ SUITES = {
     "Recovery": {"PREFLIGHT BOUNDS VERIFIED": 1, "PREFLIGHT ACTIVE_EFFECT VERIFIED": 1,
                  "PREFLIGHT COUNTDOWN VERIFIED": 1, "PREFLIGHT GLIDE VERIFIED": 1,
                  "NEARBY VERIFIED distance=": 3},
-    "Relief": {"RELIEF Ridge[": 3},
+    "Relief": {"RELIEF Ridge[": 3, "VERTICAL VERIFIED SHORT": 1,
+               "VERTICAL VERIFIED MINE": 1, "VERTICAL VERIFIED NETHER": 1},
 }
 
 

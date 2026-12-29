@@ -17,6 +17,18 @@ class ClientSmokeTest(unittest.TestCase):
         passed = navigation + "".join(f"WALK PASSED key={key}\n" for key in range(4))
         self.assertEqual(verify(passed, "Ui", False, None), 5)
 
+    def test_relief_requires_all_ridges_and_each_vertical_case(self):
+        lines = [f"RELIEF Ridge[x={x}]\n" for x in (-64, 0, 72)]
+        lines.extend(f"VERTICAL VERIFIED {case}\n" for case in ("SHORT", "MINE", "NETHER"))
+        output = "".join(lines)
+        self.assertEqual(verify(output, "Relief", False, None), 6)
+        for line in lines:
+            for invalid in (output.replace(line, ""), output + line):
+                with self.assertRaises(ValueError):
+                    verify(invalid, "Relief", False, None)
+        with self.assertRaises(ValueError):
+            verify(output.replace("MINE", "SHORT"), "Relief", False, None)
+
     def test_legacy_requires_fresh_complete_flight(self):
         with tempfile.TemporaryDirectory() as folder:
             trials = Path(folder)

@@ -89,6 +89,7 @@ public final class FlightSmoke implements FabricClientGameTest {
                 ridge(ctx, world, new Ridge(-64, 5, 76, 100, 245, 0, 3, 1));
                 ridge(ctx, world, new Ridge(0, 32, 76, 100, 245, 0, 3, 8));
                 ridge(ctx, world, new Ridge(72, 16, 60, 81, 196, 200, 1, 1));
+                VerticalChecks.run(ctx, world);
                 return;
             }
             if (recovery) {
