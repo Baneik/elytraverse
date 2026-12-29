@@ -72,6 +72,7 @@ public final class Cruise {
         final Replay world;
         final Replay.Frame frame;
         final Vec lead;
+        Vec pushedLead;
         Control command;
         Next usual, branch;
 
@@ -837,6 +838,7 @@ public final class Cruise {
         // Track one additional momentum vector per branch. Each impulse
         // halves its contribution, so only keep it near ignition.
         Vec lead = null;
+        Vec pushed = null;
         if (result == Replay.Result.RUNNING && !sim.landed()) {
             if (state.lead != null) {
                 var probe = Physics.glide(state.lead, c.look(), true);
@@ -844,11 +846,19 @@ public final class Cruise {
                 if (state.frame.awaitingThrust() || state.frame.boostLeft() >
                         minimumBurn(state.frame.requested() - 1) + BURN_SPREAD - CLEARANCE_TICKS)
                     lead = probe.velocity();
+                if (result == Replay.Result.RUNNING && state.pushedLead != null) {
+                    // The push may also have reached the server before the client impulse.
+                    var shifted = Physics.glide(state.pushedLead, c.look(), true);
+                    result = sim.checkLateral(state.frame, shifted.move());
+                    if (lead != null) pushed = shifted.velocity();
+                }
             } else if (c.actions().contains(IGNITE)) {
                 lead = Physics.glide(state.frame.velocity(), c.look(), true).velocity();
             }
         }
-        return new Next(sim, sim.frame(result), lead);
+        var next = new Next(sim, sim.frame(result), lead);
+        next.pushedLead = pushed;
+        return next;
     }
 
     private Scenario approachTask(Replay.Frame from) {
@@ -2526,6 +2536,7 @@ public final class Cruise {
     }
 
     public Decision decide(boolean preview, boolean wholeRoute) {
+        livePush = null;
         passageStatus = null;
         boostProbe = null;
         seekAlternate = contactAhead = false;
@@ -3219,10 +3230,86 @@ public final class Cruise {
                 && f.thrust() && f.boostLeft() == 0 && f.requested() > 0;
     }
 
+    private boolean clearOnset, triedPush;
+    private Vec livePush, pushCoast;
+
+    /**
+     * A one-shot continuation for an isolated horizontal drift immediately
+     * after observeLive. The caller must separately rule out contact, damage,
+     * player input, changed equipment and other faults. Returns signed work:
+     * positive on adoption, negative on failed verification, zero if ineligible.
+     */
+    public int recoverPush(Vec position, Vec velocity) {
+        if (livePush == null || !livePush.equals(velocity)) return 0;
+        triedPush = true;
+        livePush = null;
+        if (trial || predicting || recovering || seekAlternate || endurance != null || exit != null
+                || !arrival.isEmpty() || frame.result() != Replay.Result.RUNNING
+                || Guidance.dist(position, frame.position()) > Guidance.EPS) return 0;
+        var delta = Guidance.diff(velocity, frame.velocity());
+        if (abs(delta.y()) > 1e-6 || delta.horizontal() <= Guidance.NOISE || delta.horizontal() > .025) return 0;
+        // Without thrust a horizontal collision push can retain .05 per
+        // axis. Never infer a burn from a sample compatible with both cases.
+        var off = Guidance.diff(velocity, pushCoast);
+        if (abs(off.y()) <= Guidance.NOISE && abs(off.x()) <= .05f + Guidance.NOISE
+                && abs(off.z()) <= .05f + Guidance.NOISE) return 0;
+        var world = current.world.reanchor(position, velocity);
+        if (world == null) return -1;
+        var next = new Next(world, world.frame(Replay.Result.RUNNING), current.lead);
+        if (current.lead != null) next.pushedLead = current.lead.add(delta);
+
+        var view = map.snapshot();
+        var pilot = new Cruise(this, view);
+        pilot.frame = next.frame;
+        pilot.current = new Next(world.fork(view), next.frame, next.lead);
+        pilot.current.pushedLead = next.pushedLead;
+        boolean safe = pilot.clearAfterPush();
+        int work = 1 + pilot.steps;
+        if (!safe) return -work;
+        current = next;
+        frame = next.frame;
+        return work;
+    }
+
+    private boolean clearAfterPush() {
+        // Follow current guidance without another ignition through all possible
+        // burnouts and eight more ticks. Live steering still rechecks each tick.
+        int horizon = frame.boostLeft() + 1 + CLEARANCE_TICKS;
+        proximity = Proximity.CLEAR;
+        brakeEarly = true;
+        var first = guide(frame, Power.COAST, 0, MANEUVER_PITCH, ridge);
+        if (!first.actions().isEmpty()
+                || !check(current, horizon, 0, HORIZON, MANEUVER_PITCH, first, null)
+                || proximity != Proximity.CLEAR) return false;
+        // Reuse the nominal transitions of this isolated forecast. A late
+        // removal may supply one extra impulse, with the same split command.
+        var state = current;
+        while (state.frame.boostLeft() > 0 && state.frame.mode() == Mode.GLIDE) {
+            state = state.usual;
+            if (state == null) return false;
+        }
+        return !canExtendBurn(state.frame)
+                || check(possibleImpulse(state), horizon, 0, HORIZON, MANEUVER_PITCH, first, null);
+    }
+
     // Entity removal and creation need not arrive at the same tick offset.
     // Only a matching observation can renew the one uncertain impulse.
     public Replay.Frame observeLive(Vec velocity) {
+        var before = frame;
+        int lag = lateTicks;
         observe(velocity);
+        if (!triedPush && frame.requested() == 1 && frame.thrust() && frame.mode() == Mode.GLIDE) {
+            if (before.awaitingThrust()) {
+                // A late or ambiguous onset gives no reliable remaining lifetime.
+                var coast = Physics.glide(before.velocity(), frame.look(), false).velocity();
+                clearOnset = lag == 0 && Guidance.dist(velocity, frame.velocity()) <= Guidance.NOISE
+                        && Guidance.dist(coast, frame.velocity()) > 2 * Guidance.NOISE;
+            } else if (clearOnset && before.thrust() && frame.boostLeft() >= BURN_SPREAD
+                    && Guidance.dist(velocity, frame.velocity()) > Guidance.NOISE) {
+                livePush = velocity;
+                pushCoast = Physics.glide(before.velocity(), frame.look(), false).velocity();
+            }
+        }
         if (canExtendBurn(frame) && Guidance.dist(velocity, frame.velocity()) < 1e-6) allowLastImpulse();
         return frame;
     }
@@ -3238,6 +3325,7 @@ public final class Cruise {
     }
 
     public Replay.Frame observe(Vec velocity) {
+        livePush = null;
         if (nominal == null) throw new IllegalStateException("missing decision");
         Next next = nominal;
         if (frame.awaitingThrust() && !frame.pending() && nominal.frame.thrust()

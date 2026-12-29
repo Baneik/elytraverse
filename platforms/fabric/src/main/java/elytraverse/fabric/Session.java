@@ -1312,6 +1312,27 @@ final class Session {
         if (count > 0) log.event("routeLearned", "points", count, "detours", learned.size());
     }
 
+    // FlightMonitor has already checked the tick, movement, pose, collisions and damage.
+    // Only a live automatic flight with its original authorization may attempt recovery.
+    private boolean recoverPush(Sample actual, Replay.Frame expected) {
+        if (cruise == null || cmd == null || !automatic() || !originalRoute() || cruise.recovering()
+                || invalid != null || unavailable() || !player.getActiveEffects().isEmpty()
+                || groundInput() || actual.wings() <= 3 || supply == null
+                || abs(IEEEremainder(actual.look().yaw() - expected.look().yaw(), 360)) > .01
+                || abs(actual.look().pitch() - expected.look().pitch()) > .01
+                || supply.remaining() != survey.count - expected.requested()) return false;
+        long start = System.nanoTime();
+        int work = cruise.recoverPush(actual.p(), actual.v());
+        totalWork += abs(work);
+        log.event("pushRecovery", "tick", expected.tick(), "accepted", work > 0,
+                "work", abs(work), "nanos", System.nanoTime() - start);
+        if (work <= 0) return false;
+        // Recovery shares this tick's observations. The next live decision rereads the world.
+        log.observation(observed, expected.tick());
+        log.push(expected.tick(), actual);
+        return true;
+    }
+
     void after() {
         if (before == null) return;
         var actual = Sample.capture(player);
@@ -1333,10 +1354,16 @@ final class Session {
             log.event("lateThrust", "tick", frame.tick(), "extra", cruise.lateTicks(),
                     "deltaTicks", GameData.delta(mc));
         var fault = check(actual, frame);
+        if ("VELOCITY_DRIFT".equals(fault)) {
+            log.drift(player, actual, frame);
+            if (recoverPush(actual, frame)) {
+                frame = cruise.frame();
+                fault = check(actual, frame);
+            }
+        }
         log.tick(before, actual, cmd, cmd == null ? null : frame, stable, fault);
         last = actual;
         if (fault != null) {
-            if (fault.equals("VELOCITY_DRIFT")) log.drift(player, actual, frame);
             stop(fault);
             return;
         }

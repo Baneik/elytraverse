@@ -183,7 +183,22 @@ public final class CruiseAudit {
                                     control.actions(),
                                     input.confirmations().contains(tick),
                                     input.burns().getOrDefault(tick, 0)));
+            var push = input.push();
+            boolean pushed = push != null && push.tick() == tick;
+            if (pushed) {
+                // The pilot can see the disturbed sample only after issuing this tick's command.
+                if (real.result() != Replay.Result.RUNNING || !simulation.applyPush(push.position(), push.velocity()))
+                    throw new IllegalStateException("invalid recorded push at tick " + tick);
+                real = simulation.frame(real.result());
+            }
             var predicted = pilot.observeLive(real.velocity());
+            if (pushed) {
+                if (pilot.recoverPush(real.position(), real.velocity()) <= 0)
+                    throw new IllegalStateException("unverified push at tick " + tick);
+                if (!missing.isEmpty())
+                    throw new IllegalStateException("unrecorded recovery terrain at tick " + tick);
+                predicted = pilot.frame();
+            }
             if (!real.position().equals(predicted.position())
                     || !real.velocity().equals(predicted.velocity())
                     || real.result() != predicted.result())

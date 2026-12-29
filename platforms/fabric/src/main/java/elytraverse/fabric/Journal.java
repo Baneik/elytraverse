@@ -60,6 +60,7 @@ final class Journal {
     private int firstDrift = -1;
     private final ArrayList<Scenario.Control> commands = new ArrayList<>();
     private final Map<Integer, Integer> burns = new TreeMap<>();
+    private Scenario.Push push;
     private int burnStart;
     private boolean thrust;
 
@@ -233,7 +234,7 @@ final class Journal {
         if (event.equals("start")) summary.put("started", true);
         boolean retain = switch (event) {
             case "target", "plan", "redirect", "resume", "continue", "invalidation", "exception",
-                    "velocityDrift", "diversion", "nearby", "support", "refused", "equip", "wingSwap", "restoreChest", "cruise",
+                    "velocityDrift", "pushRecovery", "diversion", "nearby", "support", "refused", "equip", "wingSwap", "restoreChest", "cruise",
                     "disconnectOnDiversion", "damage" -> true;
             default -> false;
         };
@@ -282,6 +283,10 @@ final class Journal {
     private String rocketLevels = "";
     private Integer cycleFloor;
     private List<Cruise.Passage> passages = List.of();
+
+    void push(int tick, Sample actual) {
+        if (tracing()) push = new Scenario.Push(tick, actual.p(), actual.v());
+    }
 
     void departure(Scenario task, Map<Cell, Block> view, Map<Column, Integer> columns,
             String levels, Integer floor, List<Cruise.Passage> hints) {
@@ -348,9 +353,11 @@ final class Journal {
         if (!tracing()) return;
         var prefix = Plan.schedule(original, List.copyOf(commands));
         var durations = Map.copyOf(burns);
+        var originalPush = push;
+        push = null;
         submit(
                 () -> {
-                    writeScript("partial.flight", prefix, durations);
+                    writeScript("partial.flight", prefix, durations, originalPush);
                     cycleFloor = null;
                     observationFile = null;
                 });
@@ -375,7 +382,7 @@ final class Journal {
                             if (!path.frames().get(f.tick() - 1).thrust()) start = f.tick();
                             durations.merge(start, 1, Integer::sum);
                         }
-                    writeScript("preview.flight", schedule, durations);
+                    writeScript("preview.flight", schedule, durations, null);
                 });
     }
 
@@ -466,7 +473,7 @@ final class Journal {
                             writeScript(
                                     name,
                                     Plan.schedule(task, actual),
-                                    diverted ? Map.of() : burns));
+                                    diverted ? Map.of() : burns, push));
         }
         closed = true;
         summary.put("phase", phase);
@@ -518,7 +525,7 @@ final class Journal {
         return "LOG_ERROR".equals(error) ? Messages.tr("reason.log_error") : Messages.tr("reason.trace_limit");
     }
 
-    private void writeScript(String name, Scenario s, Map<Integer, Integer> durations)
+    private void writeScript(String name, Scenario s, Map<Integer, Integer> durations, Scenario.Push recordedPush)
             throws IOException {
         var flight =
                 new Scenario(
@@ -532,7 +539,7 @@ final class Journal {
                         s.edits(),
                         s.confirmations(),
                         Map.copyOf(durations),
-                        s.cancellations());
+                        s.cancellations(), recordedPush);
         if (observations != null) {
             observations.close();
             observations = null;

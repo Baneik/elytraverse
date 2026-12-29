@@ -146,6 +146,27 @@ public final class Replay {
         return coast;
     }
 
+    // Preserve the original replay until the corrected continuation has
+    // passed every branch. A normal fork clears the last tick's impulse flag.
+    Replay reanchor(Vec observed, Vec motion) {
+        var next = fork();
+        next.thrust = thrust;
+        return next.applyPush(observed, motion) ? next : null;
+    }
+
+    // A recorded impulse changes momentum after this tick's displacement.
+    // Apply it in place so an offline replay retains its future world edits.
+    boolean applyPush(Vec observed, Vec motion) {
+        if (mode != GLIDE || !thrust || pending || awaitingThrust || requested != 1
+                || Guidance.dist(observed, position) > Guidance.EPS) return false;
+        var delta = Guidance.diff(motion, velocity);
+        if (Math.abs(delta.y()) > 1e-6 || delta.horizontal() <= Guidance.NOISE || delta.horizontal() > .025
+                || terrain.sweep(observed, Vec.ZERO, Terrain.GLIDING, null).kind() != Kind.CLEAR) return false;
+        position = observed;
+        velocity = motion;
+        return true;
+    }
+
     Replay possibleImpulse() {
         if (mode != Mode.GLIDE || !thrust || boostLeft != 0) throw new IllegalStateException();
         var next = fork();
@@ -231,6 +252,10 @@ public final class Replay {
     Result step(Look nextLook, Set<Action> actions, boolean confirm, int burn) {
         tick++;
         Result result = advance(nextLook, actions, confirm, burn);
+        var push = input.push();
+        if (push != null && push.tick() == tick && result == Result.RUNNING
+                && !applyPush(push.position(), push.velocity()))
+            throw new IllegalArgumentException("invalid recorded push at tick " + tick);
         return result == Result.RUNNING && tick >= input.limits().ticks() ? Result.TIME_LIMIT : result;
     }
 

@@ -77,6 +77,13 @@ public final class Plan {
         for (int t : new TreeSet<>(flight.burns().keySet())) {
             text.append("boost ").append(t).append(' ').append(flight.burns().get(t)).append('\n');
         }
+        var push = flight.push();
+        if (push != null) {
+            text.append("push ").append(push.tick());
+            for (var v : List.of(push.position(), push.velocity()))
+                text.append(' ').append(v.x()).append(' ').append(v.y()).append(' ').append(v.z());
+            text.append('\n');
+        }
         return text.toString();
     }
 

@@ -29,7 +29,8 @@
 失败的 `plan` 或 `decision` 中，`evidence` 可记录检查结果、预测 Tick、相关方块和尝试次数。搜索失败和预算耗尽保留首条被拒分支的信息。所有候选均失败且至少一条经过未知区域时，`UNKNOWN` 记录首次遇到未知区域的位置。末行 `end.pauseRequested` 只表示发起了暂停请求，无法保证在碰撞前停住，暂停不计为到达。
 
 - 静态模式仍受 320 格水平距离、600 万格快照、100 万非空格限制。`INVALID UNLOADED_CHUNK`、`BLOCK_CHANGED`、`CHUNK_CHANGED` 表示静态快照不完整或失效。
-- `POSITION_DRIFT`、`VELOCITY_DRIFT` 等表示观测与模型不一致。当前逐拍位置误差阈值为 0.002 格，着陆前速度误差阈值为 0.01 格/Tick。偏差超限、受伤、意外碰撞或玩家状态改变时停止。大幅偏差发生后不会擅自恢复自动操纵。
+- `POSITION_DRIFT`、`VELOCITY_DRIFT` 等表示观测与模型不一致。当前逐拍位置误差阈值为 0.002 格，着陆前速度误差阈值为 0.01 格/Tick。受伤、意外碰撞或玩家状态改变时停止。
+- `velocityDrift` 保留原始速度差和附近实体信息，不能单凭该事件断定有实体推挤。若自动飞行尝试了[水平推挤恢复](../architecture/navigation.md)，`pushRecovery` 记录 `tick`、`accepted`、`work` 和 `nanos`。仅在验证通过后用实测状态继续飞行，详细回放会写入一条 `push`。若随后备降，该记录归入原航段的 `partial.flight`。恢复未通过时仍以 `VELOCITY_DRIFT` 停止。
 
 ## 日志与复核
 

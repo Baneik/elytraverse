@@ -97,6 +97,23 @@ public final class Checks {
         expect(turn.replace("control 88", "control 61"), INPUT_END, 93);
         invalid(turn.replace("boost 5", "boost 2"));
         invalid(turn.replace("confirm 4", "confirm 2"));
+        recordedPush(turn, path.get(7));
+    }
+
+    private static void recordedPush(String turn, Frame clean) {
+        var p = clean.position();
+        var v = clean.velocity().add(new Vec(.012, 0, 0));
+        String event = "\npush 7 " + p.x() + " " + p.y() + " " + p.z() + " " + v.x() + " " + v.y() + " " + v.z();
+        var input = Scenario.parse(turn + event + "\ncancel 8");
+        var pushed = expect(turn + event + "\ncancel 8", CANCELLED, 8).get(7);
+        check(pushed.position().equals(p) && pushed.velocity().equals(v)
+                && pushed.boostLeft() == clean.boostLeft() && pushed.requested() == clean.requested(),
+                "recorded push must preserve displacement and rocket state");
+        check(new Plan(input, List.of()).script().contains(event), "missing push in replay script");
+        invalid(turn + event + event);
+        invalid(turn + event.replace("push 7", "push 2"));
+        invalid(turn + event.replace("push 7", "push 121"));
+        invalid(turn + "\npush 7 " + p.x() + " " + p.y() + " " + p.z() + " 1 2 3");
     }
 
     private static void landing(String slab) {
@@ -160,6 +177,7 @@ public final class Checks {
         LaunchChecks.main();
         FlightPolicyChecks.main();
         CruiseChecks.main();
+        PushRecoveryChecks.check();
         MazeContinuationChecks.check();
         EnduranceChecks.main();
     }

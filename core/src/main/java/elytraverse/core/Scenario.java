@@ -8,7 +8,16 @@ import java.util.*;
 /** Public, line-oriented input. Durations stay compressed even on long runs. */
 public record Scenario(Box known, Start start, Gear gear, Target target, Limits limits, int glideTicks,
                        List<Control> controls, Map<Integer, List<Edit>> edits,
-                       Set<Integer> confirmations, Map<Integer, Integer> burns, Set<Integer> cancellations) {
+                       Set<Integer> confirmations, Map<Integer, Integer> burns, Set<Integer> cancellations,
+                       Push push) {
+    public Scenario(Box known, Start start, Gear gear, Target target, Limits limits, int glideTicks,
+                    List<Control> controls, Map<Integer, List<Edit>> edits,
+                    Set<Integer> confirmations, Map<Integer, Integer> burns, Set<Integer> cancellations) {
+        this(known, start, gear, target, limits, glideTicks, controls, edits, confirmations, burns, cancellations, null);
+    }
+
+    // One measured post-move sample. Never available in a planning task.
+    public record Push(int tick, Vec position, Vec velocity) {}
     public enum Mode { GROUND, AIR, GLIDE, LANDING }
     public enum Action { JUMP, DEPLOY, IGNITE }
     public record Start(Mode mode, Vec position, Vec velocity, Look look) {}
@@ -36,7 +45,7 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
 
     public Scenario withTarget(Target resolved) {
         return new Scenario(known, start, gear, resolved, limits, glideTicks, controls, edits,
-                confirmations, burns, cancellations);
+                confirmations, burns, cancellations, push);
     }
 
     public static Scenario parse(String text) {
@@ -48,7 +57,7 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
     }
 
     void requireStaticTask() {
-        require(controls.isEmpty() && confirmations.isEmpty() && burns.isEmpty() && cancellations.isEmpty()
+        require(push == null && controls.isEmpty() && confirmations.isEmpty() && burns.isEmpty() && cancellations.isEmpty()
                 && edits.keySet().stream().allMatch(t -> t == 0), "expected a static task without actions or events");
     }
 
@@ -64,6 +73,7 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
         var confirmations = new HashSet<Integer>();
         var burns = new HashMap<Integer, Integer>();
         var cancellations = new HashSet<Integer>();
+        Push push = null;
         boolean header = false;
         int lineNumber = 0;
         double cells = 0;
@@ -134,6 +144,10 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
                     case "boost" -> require(f.length == 3 && burns.put(positive(f[1]), positive(f[2])) == null,
                             "expected unique boost tick duration");
                     case "cancel" -> require(f.length == 2 && cancellations.add(positive(f[1])), "expected unique cancel tick");
+                    case "push" -> {
+                        require(f.length == 8 && push == null, "expected one push tick x y z vx vy vz");
+                        push = new Push(positive(f[1]), vector(f, 2), vector(f, 5));
+                    }
                     default -> throw new IllegalArgumentException("unknown directive " + f[0]);
                 }
             } catch (IllegalArgumentException e) {
@@ -143,10 +157,13 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
         require(known != null && start != null && gear != null && target != null && limits != null,
                 "missing known, start, gear, target or limits");
         if (!task) require(!controls.isEmpty(), "missing control");
+        if (push != null)
+            require(push.tick <= limits.ticks && push.tick <= controls.stream().mapToLong(Control::ticks).sum(),
+                    "push outside recorded flight");
         require(gear.boostTicks == 0 || start.mode == Mode.GLIDE, "initial thrust requires GLIDE");
         edits.replaceAll((tick, changes) -> List.copyOf(changes));
         Scenario input = new Scenario(known, start, gear, target, limits, glideTicks == null ? 2 : glideTicks, List.copyOf(controls),
-                Map.copyOf(edits), Set.copyOf(confirmations), Map.copyOf(burns), Set.copyOf(cancellations));
+                Map.copyOf(edits), Set.copyOf(confirmations), Map.copyOf(burns), Set.copyOf(cancellations), push);
         if (task) input.requireStaticTask();
         return input;
     }
