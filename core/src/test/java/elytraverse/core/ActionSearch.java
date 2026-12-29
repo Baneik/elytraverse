@@ -13,9 +13,15 @@ final class ActionSearch extends EntrySearch {
     private static final int MAX_BURN = Plan.BURN + 11;
     private boolean screenBurnouts, refineGlide, triedSingleLanding;
     private int reserveTicks;
+    private Vec approach;
 
     private ActionSearch(Scenario task, Terrain map, int width, int budget, int[] delays, int[] durations) {
         super(task, map, width, budget, delays, durations);
+    }
+
+    @Override
+    Vec guideTarget() {
+        return approach == null ? super.guideTarget() : approach;
     }
 
     @Override
@@ -101,23 +107,46 @@ final class ActionSearch extends EntrySearch {
 
     static Branches staged(Scenario task, Terrain map, int width, int budget,
                            boolean extraImpulse, boolean smooth, boolean refineGlide, boolean retryEntry) {
+        return staged(task, map, width, budget, extraImpulse, smooth, refineGlide, retryEntry, false);
+    }
+
+    static Branches staged(Scenario task, Terrain map, int width, int budget, boolean extraImpulse,
+                           boolean smooth, boolean refineGlide, boolean retryEntry, boolean reverseApproach) {
         var search = new ActionSearch(task, map, width, budget, new int[2], new int[2]);
-        search.refineGlide = refineGlide;
-        search.screenBurnouts = true;
-        var original = search.prove(1, extraImpulse, smooth);
-        if (search.stock >= 2 && (original.status == Status.NO_NOMINAL || original.status == Status.NO_CONTINUATION))
-            original = search.prove(2, extraImpulse, smooth);
-        if (!retryEntry || !search.triedSingleLanding || original.status == Status.SUCCESS
+        var first = search.stages(extraImpulse, smooth, refineGlide, retryEntry);
+        if (!reverseApproach || first.status != Status.NO_CONTINUATION) return first;
+
+        // A good nominal departure may arrive at the pad too fast after a
+        // different burnout. Reset the guide and beam, but keep the work spent.
+        var alternative = EntryStudy.find(task, search.map, budget - first.steps);
+        int spent = first.steps + alternative.steps();
+        if (spent >= budget) return new Branches(List.of(), budget, Status.STEP_LIMIT, first.slots);
+        if (alternative.point() == null) return new Branches(List.of(), spent, first.status, first.slots);
+        var retry = new ActionSearch(task, search.map, width, budget, new int[2], new int[2]);
+        retry.steps = spent;
+        retry.approach = alternative.point();
+        var second = retry.stages(extraImpulse, smooth, refineGlide, retryEntry);
+        if (second.status == Status.SUCCESS || second.status == Status.STEP_LIMIT) return second;
+        return new Branches(List.of(), second.steps, first.status, first.slots);
+    }
+
+    private Branches stages(boolean extraImpulse, boolean smooth, boolean refine, boolean retryEntry) {
+        refineGlide = refine;
+        screenBurnouts = true;
+        var original = prove(1, extraImpulse, smooth);
+        if (stock >= 2 && (original.status == Status.NO_NOMINAL || original.status == Status.NO_CONTINUATION))
+            original = prove(2, extraImpulse, smooth);
+        if (!retryEntry || !triedSingleLanding || original.status == Status.SUCCESS
                 || original.status == Status.STEP_LIMIT) return original;
 
         // Only retry if a single rocket already brought a candidate into landing range.
         // A different entry must still prove every timing within the remaining budget.
         for (int ticks = 2; ticks <= 3; ticks++) {
-            search.reserveTicks = ticks;
-            var retry = search.prove(1, extraImpulse, smooth);
+            reserveTicks = ticks;
+            var retry = prove(1, extraImpulse, smooth);
             if (retry.status == Status.SUCCESS || retry.status == Status.STEP_LIMIT) return retry;
         }
-        return new Branches(List.of(), search.steps, original.status, original.slots);
+        return new Branches(List.of(), steps, original.status, original.slots);
     }
 
     private Branches prove(int count, boolean extraImpulse, boolean smooth) {

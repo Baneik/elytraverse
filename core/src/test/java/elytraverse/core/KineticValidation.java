@@ -18,15 +18,18 @@ import java.util.*;
  * The 32 variants add an impulse after the longest nominal burn.
  * STAGED trials can refine the final glide (kinetic.refineGlide) or retry
  * failed approaches with more height and speed (kinetic.retryEntry).
+ * A failed continuation can also try a guide ending at a verified
+ * glide entry instead of the landing column (kinetic.reverseApproach).
  */
 final class KineticValidation {
     private static final int BUDGET = 165_000;
     private static final boolean SUMMARY = Boolean.getBoolean("kinetic.summary");
     private static final boolean SMOOTH = Boolean.getBoolean("kinetic.smooth");
     private static final boolean RETRY_ENTRY = Boolean.getBoolean("kinetic.retryEntry");
+    private static final boolean REVERSE_APPROACH = Boolean.getBoolean("kinetic.reverseApproach");
     private static final boolean REFINE_GLIDE = Boolean.getBoolean("kinetic.refineGlide");
     private enum Profile {
-        BASELINE, ORACLE, BLIND, FIXED, MIXED, ROLLING, BRANCH, BRANCH32, TWIN, TWIN32, STAGED, STAGED32;
+        BASELINE, ORACLE, BLIND, FIXED, MIXED, ROLLING, ROLLING24, BRANCH, BRANCH32, TWIN, TWIN32, STAGED, STAGED32;
 
         boolean twin() { return this == TWIN || this == TWIN32; }
         boolean staged() { return this == STAGED || this == STAGED32; }
@@ -99,7 +102,8 @@ final class KineticValidation {
         boolean extra = profile == Profile.BRANCH32 || profile == Profile.TWIN32 || profile == Profile.STAGED32;
         int budget = profile.budget();
         var batch = profile.staged()
-                ? ActionSearch.staged(task, view(), width, budget, extra, SMOOTH, REFINE_GLIDE, RETRY_ENTRY)
+                ? ActionSearch.staged(task, view(), width, budget, extra, SMOOTH, REFINE_GLIDE, RETRY_ENTRY,
+                        REVERSE_APPROACH)
                 : ActionSearch.tree(task, view(), width, budget, extra, profile.twin() ? 2 : 1, SMOOTH);
         if (batch.steps() > budget) throw new AssertionError("exceeded tree budget");
         if (batch.paths().isEmpty() == (batch.status() == ActionSearch.Status.SUCCESS))
@@ -124,11 +128,11 @@ final class KineticValidation {
         }
     }
 
-    private void rolling(Timing actual) {
+    private void rolling(Profile profile, Timing actual) {
         var pilot = ActionSearch.rolling(task, view(), width, BUDGET);
         var end = run(task, truth(), actual, pilot::next, pilot::observe);
         if (pilot.ambiguous()) end = new Outcome("AMBIGUOUS", end.ticks(), end.rockets());
-        row(Profile.ROLLING, actual, end, pilot.steps(), pilot.searches(), pilot.peakSteps(), reads);
+        row(profile, actual, end, pilot.steps(), pilot.searches(), pilot.peakSteps(), reads);
     }
 
     private void test(List<Profile> profiles) {
@@ -141,10 +145,16 @@ final class KineticValidation {
             switch (profile) {
                 case BRANCH, BRANCH32, TWIN, TWIN32, STAGED, STAGED32 -> branch(profile);
                 case BASELINE -> replay(profile, blind, nominal);
-                case ORACLE, BLIND, ROLLING -> {
-                    for (int delay = 1; delay <= 2; delay++) {
+                case ORACLE, BLIND, ROLLING, ROLLING24 -> {
+                    for (int delay = 1; delay <= Plan.DELAY; delay++) {
                         var actual = Timing.sampled(count, id, delay);
-                        if (profile == Profile.ROLLING) rolling(actual);
+                        if (profile == Profile.ROLLING24) {
+                            // Change only the first burn. Keep every later draw paired with ROLLING.
+                            for (int offset = 0; offset < 12; offset++) {
+                                actual.durations()[0] = Plan.BURN + offset;
+                                rolling(profile, actual);
+                            }
+                        } else if (profile == Profile.ROLLING) rolling(profile, actual);
                         else replay(profile, profile == Profile.ORACLE ? plan(actual) : blind, actual);
                     }
                 }

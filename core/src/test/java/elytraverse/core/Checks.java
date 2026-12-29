@@ -173,6 +173,7 @@ public final class Checks {
         System.out.println("Replay checks passed");
         PlannerChecks.main();
         KineticChecks.check();
+        EntryStudyChecks.check();
         ReachabilityChecks.main();
         LaunchChecks.main();
         FlightPolicyChecks.main();
