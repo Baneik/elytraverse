@@ -29,6 +29,8 @@ public final class Cruise {
     private Exploration exploration;
     private List<Passage> hints = List.of();
     private int nextHint;
+    private boolean triedSuggestion;
+    private Corridor suggestedLeg;
     private boolean extending, ascending, lateral;
     private boolean layered, passageRetried;
     private int passageDeadline, lastAdvance;
@@ -262,12 +264,22 @@ public final class Cruise {
         return hints;
     }
 
+    public boolean triedSuggestion() {
+        return triedSuggestion;
+    }
+
     public List<Passage> learned() {
         if (frame.result() != Replay.Result.SUCCESS) return List.of();
         return exploration == null ? List.of() : exploration.learned();
     }
 
     private boolean startReturn(Vec goal, boolean early) {
+        // The next branch may still be hidden around a verified bend when
+        // the rolling search refreshes. A confirmed wall can still force an
+        // early reversal, and normal flight checks run every tick.
+        var p = frame.position();
+        if (!early && corridor != null && corridor == suggestedLeg && corridor.active(p)
+                && !corridor.nearFrontier(p, 18)) return false;
         int ticks = (int) min(task.limits().ticks(), (task.gear().durability() - 3L) * 20) - frame.tick();
         return exploration.begin(map, frame, goal, remainingRockets(frame), ticks, early);
     }
@@ -1663,7 +1675,11 @@ public final class Cruise {
             var view = map.snapshot();
             var start = ground ? p.withY(p.y() + 2.5) : p;
             var route = Corridor.waypoint(view, start, hint.to());
-            if (route == null || !verifiedExit(view, route)) return null;
+            if (route == null) return null;
+            // Only a flight trial consumes the work budget that the ordinary
+            // plan might need. Invalid geometry alone warrants no retry.
+            triedSuggestion = true;
+            if (!verifiedExit(view, route)) return null;
             // Resume normal rolling refresh and release at the end of this
             // prefix, including when estimating the rest of a departure.
             return route.asFrontier();
@@ -1699,8 +1715,10 @@ public final class Cruise {
         Corridor leg = null;
         if (!exploring()) {
             if (live && !finalVisible && remainingRockets(frame) >= 3) leg = suggested(ground);
-            if (leg != null) lateral = true;
-            else leg = Corridor.extend(map, p, goal, ground, finalVisible,
+            if (leg != null) {
+                suggestedLeg = leg;
+                lateral = true;
+            } else leg = Corridor.extend(map, p, goal, ground, finalVisible,
                     lateral ? Corridor.Frontier.SIDE : Corridor.Frontier.CENTER);
         }
         // Retry without the extra geometric margin only after testing the

@@ -3,6 +3,7 @@ package elytraverse.fabric;
 import elytraverse.client.RouteCache;
 import elytraverse.core.Cruise;
 import elytraverse.core.SeedRoute;
+import elytraverse.core.Terrain;
 import elytraverse.core.Vec;
 
 import static elytraverse.fabric.Elytraverse.notifyPlayer;
@@ -20,11 +21,12 @@ import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import java.util.List;
 import java.util.concurrent.*;
 
-/** Explicit, local vanilla approximation scoped to a single departure. */
+/** Local vanilla approximation scoped to a single departure. */
 final class SeedPrediction {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().daemon().name("elytraverse-terrain").factory());
     private Future<?> pending;
+    private boolean automatic;
     private RouteCache.Trip trip;
     private List<Cruise.Passage> hint = List.of();
 
@@ -34,6 +36,37 @@ final class SeedPrediction {
 
     List<Cruise.Passage> lookup(RouteCache.Trip key) {
         return key.equals(trip) ? hint : List.of();
+    }
+
+    // Run concurrently with the normal countdown. Never wait on a Future
+    // from the client thread or alter an already prepared launch.
+    boolean prepare(Minecraft mc, Places places, Survey view) {
+        var start = view.start.position();
+        var goal = view.target.center();
+        var key = RouteCache.Trip.of(start, goal);
+        if (!places.routes.lookup(key).isEmpty()) return false;
+        boolean same = key.equals(trip);
+        if (same && !running()) return false;
+        // A preview for another destination must not cancel a player's
+        // explicit request or wait for its unrelated result.
+        if (!same && running() && !automatic) return false;
+        var seed = places.seed();
+        boolean nether = mc.level.dimension() == Level.NETHER;
+        if (!same && seed == null || !nether && mc.level.dimension() != Level.OVERWORLD) return false;
+        try {
+            if (!SeedRoute.useful(new Terrain(view.bounds, view::read), start, goal)) return false;
+            if (!same) start(mc, places, start, goal, seed, nether, true);
+            return true;
+        } catch (RuntimeException | LinkageError unavailable) {
+            // A failed optional terrain probe or worker submission must
+            // leave the ordinary live preflight available.
+            if (automatic) clear();
+            return false;
+        }
+    }
+
+    void cancelAutomatic() {
+        if (automatic && running()) clear();
     }
 
     void clear() {
@@ -68,17 +101,18 @@ final class SeedPrediction {
         var start = Controls.position(mc.player);
         boolean nether = mc.level.dimension() == Level.NETHER;
         if (!mc.player.onGround() || !nether && mc.level.dimension() != Level.OVERWORLD
-                || goal.add(start.scale(-1)).horizontal() < 96) {
+                || goal.add(start.scale(-1)).horizontal() < SeedRoute.MIN_DISTANCE) {
             notifyPlayer(mc, tr("chat.predict_range"));
             return 0;
         }
-        places.prediction.start(mc, places, start, goal, seed, nether);
+        places.prediction.start(mc, places, start, goal, seed, nether, false);
         notifyPlayer(mc, tr("chat.predict_start"));
         return 1;
     }
 
-    private void start(Minecraft mc, Places places, Vec start, Vec goal, long seed, boolean nether) {
+    private void start(Minecraft mc, Places places, Vec start, Vec goal, long seed, boolean nether, boolean quiet) {
         clear();
+        automatic = quiet;
         var key = RouteCache.Trip.of(start, goal);
         trip = key;
         pending = WORKER.submit(() -> {
@@ -89,6 +123,7 @@ final class SeedPrediction {
                     if (trip != key || !places.valid(mc)) return;
                     pending = null;
                     hint = result;
+                    if (quiet) return;
                     if (result.isEmpty()) notifyPlayer(mc, tr("chat.predict_none"));
                     else {
                         var p = result.getFirst().to();
@@ -102,7 +137,7 @@ final class SeedPrediction {
                 mc.execute(() -> {
                     if (trip != key || !places.valid(mc)) return;
                     clear();
-                    notifyPlayer(mc, tr("chat.predict_error", error.getClass().getSimpleName()));
+                    if (!quiet) notifyPlayer(mc, tr("chat.predict_error", error.getClass().getSimpleName()));
                 });
             }
         });

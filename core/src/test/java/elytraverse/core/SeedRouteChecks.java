@@ -12,6 +12,20 @@ final class SeedRouteChecks {
         if (!ok) throw new AssertionError(reason);
     }
 
+    private static void automatic() {
+        var box = new Terrain.Box(new Terrain.Cell(-512, -64, -512), new Terrain.Cell(512, 319, 512));
+        var rock = new Terrain.Block(Terrain.Shape.SOLID, "");
+        var cave = new Terrain(box, p -> p.x() < -128 ? Terrain.Block.UNKNOWN
+                : p.y() >= 0 ? rock : Terrain.Block.AIR);
+        var distant = START.add(new Vec(320, 0, 0));
+        require(!SeedRoute.useful(cave, START, START.add(new Vec(95, 0, 0))), "short departure");
+        require(!SeedRoute.useful(cave, START, START.add(new Vec(144, 0, 0))), "visible final target");
+        require(SeedRoute.useful(cave, START, START.add(new Vec(-144, 0, 0))), "unknown landing in cave");
+        require(SeedRoute.useful(cave, START, distant), "distant cave");
+        require(!SeedRoute.useful(new Terrain(box, p -> Terrain.Block.AIR), START, distant), "open sky");
+        require(!SeedRoute.useful(new Terrain(box, p -> Terrain.Block.UNKNOWN), START, distant), "unloaded");
+    }
+
     private static void negativeCoordinates() {
         var columns = new HashSet<Column>();
         var shortGoal = START.add(new Vec(-95.99, 0, 0));
@@ -55,6 +69,28 @@ final class SeedRouteChecks {
         require(distant.size() == 1 && distant.getFirst().to().z() > 0, "distant frontier");
     }
 
+    private static void bends() {
+        var from = new Vec(.5, 64, .5);
+        var hints = SeedRoute.predict(from, new Vec(.5, 64, 320.5), 0, 127, (x, z) -> {
+            double side = 56 * Math.clamp(Math.min(z - 48, 300 - z) / 64.0, 0, 1);
+            return y -> y >= 64 && y < 88 && Math.abs(x - side) <= 18;
+        });
+        require(hints.size() == Cruise.MAX_PASSAGES && hints.getFirst().from().equals(from),
+                "bounded sequence around a bend");
+        var near = SeedRoute.predict(from, new Vec(.5, 64, 208.5), 0, 127, (x, z) -> {
+            double side = 56 * Math.clamp(Math.min(z - 48, 200 - z) / 64.0, 0, 1);
+            return y -> y >= 64 && y < 88 && Math.abs(x - side) <= 18;
+        });
+        require(near.size() == 1, "no speculative turns within final search range");
+        for (int i = 1; i < hints.size(); i++) {
+            var previous = hints.get(i - 1);
+            var next = hints.get(i);
+            require(next.from().z() > previous.from().z() && next.from().z() < previous.to().z()
+                    && next.to().z() > previous.to().z() && next.to().x() > 32,
+                    "overlapping turns in travel order");
+        }
+    }
+
     private static void columnBudget() {
         var columns = new HashSet<Column>();
         var hint = SeedRoute.predict(START, START.add(new Vec(0, 0, 256)), -24, -16, (x, z) -> {
@@ -80,8 +116,10 @@ final class SeedRouteChecks {
     }
 
     static void check() {
+        automatic();
         negativeCoordinates();
         floors();
+        bends();
         columnBudget();
         cancel();
     }

@@ -342,11 +342,32 @@ final class Corridor {
 
     // Coarse predictions may suggest a bearing, never a landing or a
     // flight plan. The live controller has to rebuild the entire prefix.
-    static Vec predictedExit(Terrain map, Vec start, Vec toward, boolean partial) {
+    static List<Cruise.Passage> predictedPassages(Terrain map, Vec from, Vec start, Vec toward, boolean partial) {
         var search = new Search(map, partial ? End.FRONTIER : End.WAYPOINT);
         search.lateral = partial;
         var route = search.find(start, toward, false, 0, 8);
-        return route == null ? null : route.ahead(start, false, 84);
+        if (route == null) return List.of();
+
+        // Overlap the probes at the distance where live guidance normally
+        // refreshes. Skip later points that merely repeat the direct bearing.
+        int lead = 84;
+        var hints = new ArrayList<Cruise.Passage>();
+        for (int i = 0; i < Cruise.MAX_PASSAGES; i++) {
+            int advance = i * (lead - REFRESH);
+            var origin = i == 0 ? from : route.ahead(start, false, advance);
+            // Near the destination, let newly visible geometry drive the
+            // approach instead of chaining turns toward a speculative pad.
+            if (i > 0 && toward.add(origin.scale(-1)).horizontal() <= RANGE) break;
+            var exit = route.ahead(start, false, advance + lead);
+            var leg = exit.add(origin.scale(-1));
+            if (leg.horizontal() < 48) break;
+            if (i > 0) {
+                var direct = toward.add(origin.scale(-1));
+                if (length(leg.add(direct.scale(-projection(direct, leg)))) < 16) continue;
+            }
+            hints.add(new Cruise.Passage(origin, exit));
+        }
+        return List.copyOf(hints);
     }
 
     // Keep enough room to correct the exit if the newly loaded terrain
@@ -359,7 +380,11 @@ final class Corridor {
     // from the loaded cells, without the lift used for a landing pad.
     static Corridor waypoint(Terrain map, Vec start, Vec point) {
         if (Guidance.dist(start, point) < 1) return null;
-        return new Search(map, End.WAYPOINT).find(start, point, false, 0);
+        var search = new Search(map, End.WAYPOINT);
+        // A fixed waypoint must be air even on the last edge of a detour.
+        // Avoid exhausting the lattice when a hint ends in rock or unloaded space.
+        if (!search.clear(point)) return null;
+        return search.find(start, point, false, 0);
     }
 
     static boolean branch(Terrain map, Vec start, Vec point) {

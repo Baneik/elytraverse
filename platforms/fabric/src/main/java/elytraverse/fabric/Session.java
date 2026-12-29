@@ -172,6 +172,9 @@ final class Session {
         return Preflight.plan(view, input, order, view.cycleFloor, hints);
     }
 
+    private SeedPrediction prediction;
+    private long predictionDeadline;
+
     // Only re-run a failed ground probe if a chunk it actually read has arrived.
     // A distant goal outside the tracking view must never hold the countdown.
     private Preflight waiting;
@@ -179,6 +182,11 @@ final class Session {
     private int waitUntil, quietUntil, loaded;
 
     private void groundProbe() {
+        if (prediction != null) {
+            if (prediction.running() && System.nanoTime() - predictionDeadline < 0) return;
+            if (prediction.running()) prediction.cancelAutomatic();
+            prediction = null;
+        }
         int now = player.tickCount;
         if (waiting != null) {
             // The search frontier can move as a batch of chunks arrives. Avoid
@@ -641,6 +649,13 @@ final class Session {
             return;
         }
         survey = view(goal, n, airborne, live);
+        if (live && !airborne && n >= 3 && survey.cycleFloor == null) {
+            var places = Places.get(mc);
+            if (places != null && places.prediction.prepare(mc, places, survey)) {
+                prediction = places.prediction;
+                predictionDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+            }
+        }
         if (!automatic() && log.detailed)
             notifyPlayer(mc, tr("chat.scan", FlightKeys.INTERRUPT.instruction()));
     }
@@ -1359,6 +1374,7 @@ final class Session {
     }
 
     void close(String reason) {
+        if (prediction != null) prediction.cancelAutomatic();
         if (pending != null) pending.cancel(true);
         if (log == null) return;
         if (!flying()) recordDeparture();

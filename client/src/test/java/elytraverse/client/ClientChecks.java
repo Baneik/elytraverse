@@ -112,14 +112,68 @@ public final class ClientChecks {
     }
 
     private static Scenario trip(int x, int y, int goal) {
+        return trip(x, y, goal, 8);
+    }
+
+    private static Scenario trip(int x, int y, int goal, int rockets) {
         return Scenario.parseTask("""
                 flight 1
                 known -500 -64 -500 500 319 500
                 start GROUND %d %d 0 0 0 0 0 0
-                gear 430 8 0
+                gear 430 %d 0
                 target pad %d 64 0 0.6 0
-                limits 1500 8 0.35 0.2
-                """.formatted(x, y, goal));
+                limits 1500 %d 0.35 0.2
+                """.formatted(x, y, rockets, goal, rockets));
+    }
+
+    private static void detourBudget() {
+        class Cave implements Preflight.View {
+            final Block rock = new Block(Shape.SOLID, "");
+            boolean blocked, sealed;
+            int attempts;
+
+            public Block read(Cell c) {
+                if (Math.abs(c.x()) > 100 || Math.abs(c.z()) > 100) return Block.UNKNOWN;
+                if (blocked && c.x() == 0 && c.y() == 64 || sealed && Math.abs(c.x()) > 20) return rock;
+                return c.y() < 64 || c.y() >= 88 ? rock : Block.AIR;
+            }
+
+            public int surface(Column column) { return 88; }
+            public IntBinaryOperator heights(Map<Column, Integer> observed) {
+                attempts++;
+                return null;
+            }
+        }
+        var task = trip(0, 64, 240, 3);
+        var cave = new Cave();
+        var detour = new Cruise.Passage(task.start().position(), new Vec(-80, 70, 40));
+        var normal = Preflight.plan(cave, task, "111", null);
+        cave.attempts = 0;
+        var retry = Preflight.plan(cave, task, "111", null, List.of(detour));
+        check(cave.attempts == 2 && retry.status().equals("PREFIX") && retry.estimate().equals(normal.estimate())
+                && retry.pilot().suggestions().isEmpty(), "a costly suggestion must not prevent departure");
+        check(retry.decision().equals(normal.decision()) && retry.pilot().frame().equals(normal.pilot().frame())
+                && retry.cells().equals(normal.cells()) && retry.columns().equals(normal.columns()),
+                "only the selected controller and its observations belong in the departure replay");
+        check(retry.recheck(cave, "111", null) == retry && cave.attempts == 2, "reuse verified fallback");
+        cave.blocked = true;
+        var changed = retry.recheck(cave, "111", null);
+        check(cave.attempts == 3 && changed.decision().command() == null && changed.pilot().suggestions().isEmpty(),
+                "reject a changed start without reintroducing the discarded detour");
+
+        cave.blocked = false;
+        var buried = new Cruise.Passage(task.start().position(), new Vec(0, 155, 80));
+        var ignored = Preflight.plan(cave, task, "111", null, List.of(buried));
+        check(ignored.decision().equals(normal.decision()) && ignored.cells().size() <= normal.cells().size() + 1,
+                "a hint inside rock needs only one extra endpoint observation");
+        cave.sealed = true;
+        var shortLeg = new Cruise.Passage(task.start().position(), new Vec(15, 70, 0));
+        for (var invalid : List.of(shortLeg, buried)) {
+            cave.attempts = 0;
+            var refused = Preflight.plan(cave, task, "111", null, List.of(invalid));
+            check(cave.attempts == 1 && refused.status().equals("CORRIDOR_PREFIX"),
+                    "skipping an invalid hint must not double an unsuccessful search");
+        }
     }
 
     private static void routeCache() {
@@ -184,6 +238,7 @@ public final class ClientChecks {
         WallHazardChecks.run();
         FlightLogChecks.run();
         launchRecheck();
+        detourBudget();
         nearbyGlide();
         check(Unbreaking.bonus(427, 0) == 0 && Unbreaking.bonus(427, 4) == 0
                 && Unbreaking.bonus(-1, 3) == 0 && Unbreaking.bonus(5, 3) == 0

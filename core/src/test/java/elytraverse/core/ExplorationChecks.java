@@ -108,7 +108,7 @@ final class ExplorationChecks {
             require(columns.add(new Column(x, z)) && columns.size() <= 2048, "bounded column memoization");
             return y -> fork.block(new Cell(x, y, z)) == Block.AIR;
         });
-        require(hints.size() == 1 && hints.getFirst().to().x() > 32, "look beyond the dead end " + hints);
+        require(!hints.isEmpty() && hints.getFirst().to().x() > 32, "look beyond the dead end " + hints);
         var result = EnclosureStudy.run(task, fork::block, 1, 1, 0, 96, null, 0, 1, 420, hints, null);
         require(result.status().equals("SUCCESS") && result.rockets() < 7, "predicted opening " + result);
         var changed = new Fork(420, 420, 0, false);
@@ -117,9 +117,39 @@ final class ExplorationChecks {
         require(SeedRoute.predict(start, goal, 0, 127, (x, z) -> y -> false).isEmpty(), "no predicted air");
     }
 
+    private static Block bend(Cell c, Fork fork, int split, int width) {
+        int z = c.z();
+        if (c.y() == 63 && abs(z - 320) <= 1 && abs(c.x()) <= 1) return PAD;
+        if (c.y() < 64 || c.y() >= 88 || z < -28 || z > 348) return WALL;
+        double side = fork.offset * clamp(min(z - split, 300 - z) / 64.0, 0, 1);
+        return abs(c.x() - side) <= width || z <= fork.deadEnd && abs(c.x()) <= 12 ? Block.AIR : WALL;
+    }
+
+    private static void delayedFork(Fork fork, int split, int width, int limit) {
+        var task = fork.task(8);
+        var hints = SeedRoute.predict(task.start().position(), task.target().center(), 0, 127,
+                (x, z) -> y -> bend(new Cell(x, y, z), fork, split, width) == Block.AIR);
+        // The second hint commits to the bend. In the sharper fork a failed
+        // refresh midway through the turn used to send us back into the trap.
+        require(hints.size() == 3 && hints.getFirst().to().x() < 26 && hints.get(1).to().x() > 26,
+                "split after the first hint");
+        for (int i : new int[] {0, 11, 12, 23}) {
+            var r = EnclosureStudy.run(task, c -> bend(c, fork, split, width), 1, i % 2 + 1, i / 2, 96, null,
+                    0, 1, 320, hints, null);
+            require(r.status().equals("SUCCESS") && r.rockets() <= limit, fork + " timing=" + i + " " + r);
+        }
+        // A mismatched prediction still fits at departure. The later two
+        // suggested openings are now inside walls and must be discarded.
+        var straight = new Fork(320, 320, 0, false);
+        var r = EnclosureStudy.run(task, c -> bend(c, straight, 0, 26), 1, 1, 0, 96, null, 0, 1, 320, hints, null);
+        require(r.status().equals("SUCCESS"), "stale second hint " + r);
+    }
+
     static void check() {
         SeedRouteChecks.check();
         prediction();
+        delayedFork(new Fork(320, 200, 56, false), 48, 18, 4);
+        delayedFork(new Fork(320, 160, 96, false), 96, 12, 5);
         guards();
         repeat();
         new Fork(180, 45, 48, false).check(8);

@@ -176,6 +176,20 @@ final class CavernSmoke {
                 && mc.player.distanceToSqr(a.x(), a.y(), a.z()) < .001)) {
             System.out.println("CAVERN INVALID START " + index + " " + pair);
             return;
+        } else if (Boolean.getBoolean("elytraverse.autoSeed")) {
+            var key = RouteCache.Trip.of(a, b);
+            ctx.runOnClient(mc -> {
+                var places = Places.get(mc);
+                if (!Long.valueOf(seed).equals(places.seed())) throw new AssertionError("integrated seed");
+                Settings.INSTANCE.cap = 8;
+                Elytraverse.depart(mc, new Place("Flight " + index,
+                        (int) Math.floor(b.x()), (int) b.y(), (int) Math.floor(b.z()), 0, null));
+                if (!places.prediction.running()) throw new AssertionError("automatic prediction did not start");
+            });
+            ctx.waitFor(mc -> !Places.get(mc).prediction.running(), 600);
+            var hints = ctx.computeOnClient(mc -> Places.get(mc).prediction.lookup(key));
+            System.out.println("CAVERN AUTO " + index + " " + hints);
+            if (hints.isEmpty()) throw new AssertionError("no automatic exit");
         } else {
             int budget = b.add(a.scale(-1)).horizontal() <= 224 ? 8 : 16;
             String target = (int) Math.floor(b.x()) + " " + (int) b.y() + " " + (int) Math.floor(b.z());
@@ -208,6 +222,9 @@ final class CavernSmoke {
         if (result.equals("DAMAGE")) world.getServer().runOnServer(s ->
                 System.out.println("CAVERN DAMAGE " + s.getPlayerList().getPlayers().getFirst().getLastDamageSource()));
         if (result.equals("SUCCESS")) {
+            if (Boolean.getBoolean("elytraverse.autoSeed")
+                    && !Files.readString(dir.resolve("departure.view")).contains("# passage "))
+                throw new AssertionError("prediction missing from preflight");
             var file = dir.resolve("selected.flight");
             ctx.waitFor(mc -> Files.exists(file), 100);
             if (CruiseAudit.check(Files.readString(file), 1).result() != Replay.Result.SUCCESS)

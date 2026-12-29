@@ -13,17 +13,28 @@ import java.util.function.IntPredicate;
 public final class SeedRoute {
     private static final int MAX_COLUMNS = 2048;
     private static final int LIMIT = 30_000_000;
+    public static final int MIN_DISTANCE = 96;
     private static final int HORIZON = 384;
     private static final int LIFT = 4;
     private static final Block ROCK = new Block(Shape.SOLID, "");
 
     private SeedRoute() {}
 
+    // Match the rolling planner's departure test. Short, fully observed
+    // routes already require a complete flight proof and cannot use a hint.
+    public static boolean useful(Terrain map, Vec from, Vec goal) {
+        double distance = goal.add(from.scale(-1)).horizontal();
+        if (distance < MIN_DISTANCE || distance <= Corridor.RANGE
+                && map.at((int) floor(goal.x()), (int) ceil(goal.y()) - 1, (int) floor(goal.z())).shape() != Shape.UNKNOWN)
+            return false;
+        return Corridor.enclosed(map, from, goal, distance, true, false);
+    }
+
     public static List<Cruise.Passage> predict(Vec from, Vec goal, int bottom, int top,
             BiFunction<Integer, Integer, IntPredicate> air) {
         var delta = goal.add(from.scale(-1));
         double distance = delta.horizontal();
-        if (distance < 96) return List.of();
+        if (distance < MIN_DISTANCE) return List.of();
         var bounds = new Box(new Cell(-LIMIT, bottom, -LIMIT), new Cell(LIMIT, top, LIMIT));
         var columns = new HashMap<Column, IntPredicate>();
         var map = new Terrain(bounds, c -> {
@@ -44,9 +55,7 @@ public final class SeedRoute {
         if (!openAbove(map, from) || !partial && !openAbove(map, goal)) return List.of();
         var start = from.withY(from.y() + LIFT);
         var toward = start.add(delta.scale(min(1, HORIZON / distance)));
-        var exit = Corridor.predictedExit(map, start, toward, partial);
-        if (exit == null || exit.add(from.scale(-1)).horizontal() < 48) return List.of();
-        return List.of(new Cruise.Passage(from, exit));
+        return Corridor.predictedPassages(map, from, start, toward, partial);
     }
 
     // A thin partition may separate the departure or landing from the search layer.

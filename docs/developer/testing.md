@@ -62,6 +62,12 @@ python tools/analysis/client_smoke.py --mc 26.2 Recovery
 
 用 `-PflightTest -PflightCaverns -PflightSeed=95402 -PflightCount=6` 在自然生成的地狱抽取起终点并导航。可用 `-PflightSight=5` 缩小飞行视距，或加 `-PflightDistance=352` 在另一片区域抽取落点。加 `-PflightOverworldCaves` 可切换到主世界地下，采样区间 Y=-64 至 63。主世界快照 `caves-overworld-<种子>.gz` 的高度按 Y+64 存储，实飞和手填坐标使用真实高度。加 `-PflightPredict` 可在水平距离至少 96 格的地面试飞前验证种子预估、取消和重新请求，记录 `CAVERN PREDICT`。世界和快照只保存在测试目录。构建成功只说明测试完成，到达、备降、拒飞及空中交还需分开统计。
 
+用以下固定下界航线检查自动种子预估。检查从选点出发入口直接发起任务，断言单人种子匹配且后台预估产生方向。抵达时还检查起飞记录含有提示并复核轨迹。结果应同时包含 `CAVERN AUTO` 和 `CAVERN RESULT 0 SUCCESS`。独立服用例另检查设置页的失焦保存、关窗回显、无效值保护、清除和连接授权隔离。
+
+```powershell
+.\gradlew.bat -Pmc=26.2 -PflightTest -PflightCaverns -PflightAutoSeed -PflightSeed=95402 -PflightCount=1 -PflightSight=5 "-PflightOrigin=-45,44,-78" "-PflightGoal=-69,36,76" :fabric-26.2:runClient
+```
+
 用 `-PflightTest -PflightEquipment` 验证满背包自动穿戴与取消倒计时、空胸甲槽、飞行中挪动胸甲和烟花、重复胸甲、空槽被占用、其他模组先换装和空中接管。打开背包且光标未持物时，分别验证主手、副手和背包取用烟花。检查客户端与服务端物品。
 
 用 `-PflightTest -PflightRecovery` 检查预检高度边界、带状态效果时拒飞、起飞倒计时内地形变化和滑翔中变更落点。继续测试目的地在视距外且头顶受阻、已加载但脚下坐标埋在方块内时的附近备降及分段回放，另测起飞后通道封闭时保留最后一枚烟花并备降、失去备用翼后的继续抵达与备降、无余量暂停，以及推进中目标失效。自然批次可传入 `'-PflightWings=8,84,82'`（PowerShell），依次配置穿戴与备用鞘翅的剩余耐久。

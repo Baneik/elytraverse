@@ -60,9 +60,20 @@ public record Preflight(
 
     public static Preflight plan(View view, Scenario input, String order, Integer floor,
             List<Cruise.Passage> hints) {
+        long start = System.nanoTime();
+        var result = attempt(view, input, order, floor, hints, start);
+        // A plausible detour may still consume too much fuel or search work.
+        // Give ordinary planning its original budget and an independent pilot.
+        if (input.start().mode() == Scenario.Mode.GROUND && result.pilot().triedSuggestion()
+                && !result.status().equals("PREFIX"))
+            return attempt(view, input, order, floor, List.of(), start);
+        return result;
+    }
+
+    private static Preflight attempt(View view, Scenario input, String order, Integer floor,
+            List<Cruise.Passage> hints, long start) {
         var cells = new LinkedHashMap<Terrain.Cell, Terrain.Block>();
         var columns = new LinkedHashMap<Terrain.Column, Integer>();
-        long start = System.nanoTime();
         var pilot =
                 new Cruise(
                         input,

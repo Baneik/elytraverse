@@ -191,6 +191,7 @@ if (flightTest) {
             vmArg '-Delytraverse.caverns=true'
             if (project.hasProperty('flightOverworldCaves')) vmArg '-Delytraverse.overworldCaves=true'
             if (project.hasProperty('flightPredict')) vmArg '-Delytraverse.predict=true'
+            if (project.hasProperty('flightAutoSeed')) vmArg '-Delytraverse.autoSeed=true'
             if (project.hasProperty('flightGlide')) {
                 if (!project.hasProperty('flightFeet')) throw new GradleException('flightGlide requires flightFeet')
                 vmArg '-Delytraverse.glide=true'
