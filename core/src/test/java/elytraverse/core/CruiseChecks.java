@@ -676,6 +676,8 @@ final class CruiseChecks {
         EnclosureStudy.check();
         ExplorationChecks.check();
         BranchChecks.check();
+        FlightLoopsChecks.check();
+        FlightEscapeChecks.check();
         CorridorTurnChecks.check();
         SweptClearanceChecks.check();
         BurnContinuationChecks.check();

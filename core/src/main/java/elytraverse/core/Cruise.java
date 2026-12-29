@@ -59,6 +59,8 @@ public final class Cruise {
     private static final int EXTENSION_INTERVAL = 12;
     private static final int FORECAST_LIMIT = 24_000;
     private int forecastWork, checkedBurn = -1, nextForecast;
+    private FlightLoops loops;
+    private int retryAfter;
     private boolean predicting, contactAhead, brakeEarly, seekAlternate;
 
     // During a static trial consecutive forecasts overlap. Each replay state
@@ -2113,9 +2115,14 @@ public final class Cruise {
     // timings when checking that last request or a new route to the pad.
     private Outlook forecast(Terrain view, Corridor route, Control expected, boolean powered,
             boolean early, int offset) {
+        int limit = !powered ? FORECAST_LIMIT / 2 : route == null ? FORECAST_LIMIT * 2 : FORECAST_LIMIT;
+        return forecast(view, route, expected, powered, early, offset, limit);
+    }
+
+    private Outlook forecast(Terrain view, Corridor route, Control expected, boolean powered,
+            boolean early, int offset, int limit) {
         var pilot = new Cruise(this, view);
         if (route != null) pilot.rejoin(route.copy());
-        int limit = !powered ? FORECAST_LIMIT / 2 : route == null ? FORECAST_LIMIT * 2 : FORECAST_LIMIT;
         int horizon = powered ? TRIAL_TICKS : 3 * HORIZON;
         while (pilot.frame.tick() - frame.tick() < horizon && forecastWork < limit) {
             if (layered && route != null && pilot.stalledPassage()) return Outlook.BLOCKED;
@@ -2158,6 +2165,40 @@ public final class Cruise {
                 && Maze.find(view, frontier, Corridor.mazeApproach(view, goal)).isEmpty();
     }
 
+    // Leave room for the final forecast step and for checking the new
+    // live command. Never renew the allowance between thrust timings.
+    private boolean landingTrials(Terrain view, Corridor route, Control expected, int... offsets) {
+        int limit = FORECAST_LIMIT - 3 * SEARCH_LIMIT / 2;
+        for (int i = 0; i < offsets.length; i++) {
+            if (forecast(view, route, expected, true, i % 2 == 0, offsets[i], limit) != Outlook.LANDING
+                    || forecastWork > limit) return false;
+        }
+        return true;
+    }
+
+    // The same safe ignition can return to the same bend after burnout.
+    // Search from the observed position, keeping the old command and both
+    // successors intact until a different first move proves a full landing.
+    private Decision retryLoop(Decision d, boolean preview) {
+        retryAfter = frame.tick() + 3 * HORIZON;
+        var view = map.snapshot();
+        var route = Corridor.search(view, frame, task.target().center(), false, false);
+        if (route == null || route.samePath(corridor)) return d;
+        var pilot = new Cruise(this, view);
+        pilot.rejoin(route.copy());
+        var proposal = pilot.select(false, false);
+        forecastWork = proposal.work() - pilot.reused;
+        var expected = proposal.command();
+        if (expected != null && !expected.equals(d.command())
+                && landingTrials(view, route, expected, 0, BURN_SPREAD, BURN_SPREAD / 2)) {
+            rejoin(route);
+            forecastWork += d.work();
+            d = select(preview, false);
+        }
+        return new Decision(d.status(), d.command(), d.preview(), d.work() + forecastWork,
+                d.targetKnown(), d.ignitionDeferred(), d.evidence());
+    }
+
     private Decision monitor(Decision d, boolean preview) {
         if (d.command() == null || !seen || frame.mode() != Mode.GLIDE || awaitingCoast()
                 || !arrival.isEmpty() || exit != null || endurance != null || !stock(frame)) return d;
@@ -2169,6 +2210,11 @@ public final class Cruise {
         boolean last = ignite && reserve;
         // Keep the verified escape command if no alternate can be proven.
         if (ignite && !last && strandedAtExit(d.command())) seekAlternate = true;
+        if (ignite && !reserve && !seekAlternate && !extending && !layered && maze == null
+                && corridor != null && corridor.landing() && frame.tick() >= retryAfter && loops != null
+                && task.target().distance(frame.position()) > CRUISE_DISTANCE
+                && loops.repeated(frame, task.target().center(), corridorAim(), d.command()))
+            return retryLoop(d, preview);
         boolean rolling = (extending || reserve)
                 && (checkedBurn != frame.requested() || frame.tick() >= nextForecast);
         if (!last && (ignite || !rolling && (!contactAhead || brakeEarly))) return d;
@@ -2969,6 +3015,10 @@ public final class Cruise {
         // The jump and deployment preview the same ignition.
         if (extended && next.frame.requested() > frame.requested()) lastExtension = frame.position();
         if (next.frame.requested() > frame.requested()) brakeEarly = false;
+        if (!trial && !predicting && !recovering && endurance == null) {
+            if (loops == null) loops = new FlightLoops();
+            loops.observe(frame, next.frame, next.frame.requested() > frame.requested() ? corridorAim() : null);
+        }
         current = next;
         frame = next.frame;
         slowCoast = frame.mode() == Mode.GLIDE && !frame.thrust() && !awaitingCoast()
