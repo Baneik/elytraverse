@@ -2225,6 +2225,28 @@ public final class Cruise {
         return null;
     }
 
+    private void discover(Vec from, Vec goal, Corridor leg) {
+        if (remainingRockets(frame) < 3) return;
+        if (exploration == null) exploration = new Exploration();
+        exploration.discover(map, from, goal, leg);
+    }
+
+    // A burn can carry us past a provisional endpoint before the next
+    // refresh. Keep the tested exit unless a new, swept prefix is available.
+    // Only guidance changes here. The normal movement checks still run below.
+    private void extendMaze(Vec goal) {
+        var p = frame.position();
+        if (frame.tick() < nextExtension || !corridor.nearFrontier(p, HORIZON)) return;
+        nextExtension = frame.tick() + EXTENSION_INTERVAL;
+        var view = map.snapshot();
+        var leg = Corridor.extend(view, p, goal, false, false, Corridor.Frontier.CENTER);
+        if (leg == null || !leg.clearAhead(view, p)) return;
+        maze = null;
+        corridor = leg;
+        extending = true;
+        discover(p, goal, leg);
+    }
+
     private Decision extend(Vec goal, boolean finalVisible, boolean live, boolean ground) {
         var p = frame.position();
         Vec candidate = null;
@@ -2308,10 +2330,8 @@ public final class Cruise {
         }
         if (leg == null && ground && live && !seen && remainingRockets(frame) >= 3 && candidate != null
                 && launchMaze(map.snapshot(), candidate, true)) return null;
-        if (live && leg != null && leg.frontier() && remainingRockets(frame) >= 3) {
-            if (exploration == null) exploration = new Exploration();
-            exploration.discover(map, ground ? p.withY(p.y() + 6) : p, goal, leg);
-        }
+        if (live && leg != null && leg.frontier())
+            discover(ground ? p.withY(p.y() + 6) : p, goal, leg);
         if (live && leg == null && exploration != null && frame.mode() == Mode.GLIDE
                 && (exploring() || !finalVisible && startReturn(goal, false))) {
             var view = map.snapshot();
@@ -2402,6 +2422,9 @@ public final class Cruise {
                 nextExtension += EXTENSION_INTERVAL;
             }
         }
+        if (maze != null && mazeFrontier && maze.last() && !seen && !trial && !predicting
+                && !wholeRoute && !recovering && arrival.isEmpty() && frame.mode() == Mode.GLIDE)
+            extendMaze(goal);
         if (!trial && !predicting && !wholeRoute && endurance == null && arrival.isEmpty()
                 && (ground || frame.mode() == Mode.GLIDE)) {
             if (layered || finalVisible && trialEstimate == null && exit == null && passageReady()

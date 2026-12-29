@@ -87,7 +87,14 @@ final class MazeFlightChecks {
                 require(estimate.equals(pilot.estimate()) && pilot.frame().equals(frame) && pilot.mazeLeg() == 1,
                         "estimate advanced the live route");
             }
-            if (!d.targetKnown() && pilot.mazeLeg() == 0) handedOff = true;
+            if (!handedOff && !d.targetKnown() && pilot.mazeLeg() == 0) {
+                // The open gallery permits an earlier turn on the current
+                // burn. The sealed exit must retain its original waypoint.
+                require((frame.position().z() < 52) == !upper, "unexpected handoff " + frame);
+                require(frame.boostLeft() > 0 && !command.actions().contains(Action.IGNITE),
+                        "reignited during handoff");
+                handedOff = true;
+            }
             seen |= d.targetKnown();
             if (pilot.seekAlternate()) {
                 require(upper && handedOff && d.targetKnown() && command.actions().contains(Action.IGNITE),
