@@ -53,6 +53,11 @@ final class KineticReplay {
     }
 
     static Outcome run(Scenario task, Terrain terrain, Timing actual, Supplier<Control> next, Consumer<Vec> observe) {
+        return execute(task, terrain, actual, next, (p, v) -> observe.accept(v));
+    }
+
+    static Outcome execute(Scenario task, Terrain terrain, Timing actual,
+                           Supplier<Control> next, BiConsumer<Vec, Vec> observe) {
         var world = new Replay(task, terrain);
         var frame = world.initial();
         int ignition = -1000, delay = 0, burn = 0;
@@ -88,6 +93,12 @@ final class KineticReplay {
             }
             var previous = frame;
             frame = world.frame(result);
+            // Cruise declines contact while there is still ordinary horizontal motion.
+            if (result == Replay.Result.RUNNING && frame.impact() != null
+                    && frame.impact().horizontal() >= Physics.MIN_SPEED) {
+                stopped = "IMPACT";
+                break;
+            }
             if (previous.mode() == Mode.GLIDE && frame.mode() == Mode.GLIDE && previous.look() != frame.look()) {
                 Vec a = Physics.prepare(previous.look()).sight(), b = Physics.prepare(frame.look()).sight();
                 double dot = Guidance.dot(a, b);
@@ -98,7 +109,7 @@ final class KineticReplay {
                     if (task.target().distance(previous.position()) > 16) enRoute90++;
                 }
             }
-            if (result == Replay.Result.RUNNING) observe.accept(frame.velocity());
+            if (result == Replay.Result.RUNNING) observe.accept(frame.position(), frame.velocity());
         }
         return new Outcome(stopped == null ? frame.result().name() : stopped, frame.tick(), frame.requested(),
                 maxTurn, turns90, enRoute90);
@@ -113,6 +124,7 @@ final class KineticReplay {
     // within twice the observation tolerance cannot authorize distinct actions.
     static final class Policy {
         private Control action;
+        private Vec position;
         private final Map<Vec, Policy> edges = new HashMap<>();
         private double gap = Double.POSITIVE_INFINITY;
 
@@ -124,13 +136,28 @@ final class KineticReplay {
             return min;
         }
 
-        private Policy learn(Vec v) {
+        // The same observed history must lead to one command. Only velocity
+        // can select a branch; position is an additional consistency check.
+        Policy accept(Control command, Vec position, Vec v) {
+            if (command == null || position == null || v == null) return null;
+            if (action != null && !action.equals(command)) return null;
             for (var other : edges.keySet()) {
                 if (v.equals(other)) continue;
-                gap = Math.min(gap, Guidance.dist(v, other));
-                if (gap <= 2 * Guidance.NOISE) throw new AssertionError("ambiguous observation");
+                double distance = Guidance.dist(v, other);
+                if (distance <= 2 * Guidance.NOISE) return null;
+                gap = Math.min(gap, distance);
             }
-            return edges.computeIfAbsent(v, key -> new Policy());
+            var child = edges.computeIfAbsent(v, key -> new Policy());
+            if (child.position != null && !child.position.equals(position)) return null;
+            action = command;
+            child.position = position;
+            return child;
+        }
+
+        Policy select(Vec position, Vec velocity) {
+            var child = select(velocity);
+            return child != null && Guidance.dist(position, child.position) <= Guidance.EPS
+                    ? child : null;
         }
 
         Policy select(Vec v) {
@@ -141,8 +168,8 @@ final class KineticReplay {
 
         Outcome fly(Scenario task, Terrain terrain, Timing actual) {
             Policy[] cursor = {this};
-            return run(task, terrain, actual, () -> cursor[0] == null ? null : cursor[0].action,
-                    v -> cursor[0] = cursor[0].select(v));
+            return execute(task, terrain, actual, () -> cursor[0] == null ? null : cursor[0].action,
+                    (p, v) -> cursor[0] = cursor[0].select(p, v));
         }
     }
 
@@ -153,14 +180,18 @@ final class KineticReplay {
             var timing = Timing.branch(i, paths.size());
             var controls = paths.get(i).iterator();
             Policy[] cursor = {root};
-            var result = run(task, view, timing, () -> {
+            var result = execute(task, view, timing, () -> {
                 if (!controls.hasNext()) return null;
                 var c = controls.next();
                 var decision = cursor[0];
                 if (decision.action != null && !decision.action.equals(c))
                     throw new AssertionError("different controls before distinguishable velocity");
                 return decision.action = c;
-            }, v -> cursor[0] = cursor[0].learn(v));
+            }, (p, v) -> {
+                var node = cursor[0];
+                cursor[0] = node.accept(node.action, p, v);
+                if (cursor[0] == null) throw new AssertionError("ambiguous observation");
+            });
             if (!result.status.equals("SUCCESS") || controls.hasNext() || result.rockets < 1)
                 throw new AssertionError("invalid branch " + i + " " + result);
         }

@@ -32,7 +32,7 @@ final class ActionSearch {
     private final int[] delays, durations;
     private final List<Vec> path = new ArrayList<>();
     private int steps, slots;
-    private boolean screenBurnouts;
+    private boolean screenBurnouts, refineGlide;
     private boolean noGuide, shortBudget;
 
     /** Each array entry describes one tier-one rocket, in request order. */
@@ -79,7 +79,13 @@ final class ActionSearch {
     // in both stages. Reuse the guide, snapshot and remaining work allowance.
     static Branches staged(Scenario task, Terrain map, int width, int budget,
                            boolean extraImpulse, boolean smooth) {
+        return staged(task, map, width, budget, extraImpulse, smooth, false);
+    }
+
+    static Branches staged(Scenario task, Terrain map, int width, int budget,
+                           boolean extraImpulse, boolean smooth, boolean refineGlide) {
         var search = new ActionSearch(task, map, width, budget, new int[2], new int[2]);
+        search.refineGlide = refineGlide;
         search.screenBurnouts = true;
         var single = search.prove(1, extraImpulse, smooth);
         if (single.status == Status.SUCCESS || single.status == Status.STEP_LIMIT
@@ -262,7 +268,14 @@ final class ActionSearch {
             var end = connect(state);
             if (end != null) return controls(end);
         }
-        return controls(search(state));
+        // A final burnout leaves no ignition decisions. Try a single glide
+        // first, then widen the beam and refine only the first few turns.
+        if (!refineGlide || earlyStart || state.frame.requested() < slots) return controls(search(state));
+        var end = width > 1 ? search(state, 0, 1, STRIDE) : null;
+        if (end == null) end = search(state);
+        for (int stride = STRIDE / 2; end == null && stride > 0 && steps < budget; stride /= 2)
+            end = search(state, 0, width, stride);
+        return controls(end);
     }
 
     private Node prefix(List<Control> commands, int observed, boolean thrust) {
@@ -393,7 +406,7 @@ final class ActionSearch {
         return new Node(node.world, f, node.ignition, node.lead, node.parent, node.control, index, score);
     }
 
-    private void expand(Node node, boolean fire, List<Node> next) {
+    private void expand(Node node, boolean fire, List<Node> next, int stride) {
         var f = node.frame;
         boolean powered = fire || f.boostLeft() > 0;
         var actions = f.mode() == Mode.AIR ? START : fire ? FIRE : Set.<Action>of();
@@ -406,7 +419,7 @@ final class ActionSearch {
             for (double tilt : pitches) {
                 if (turn == 180 && tilt != 0) continue;
                 var look = new Look(yaw + turn, clamp(tilt, -88, 88));
-                var child = advance(node, new Control(STRIDE, look, actions));
+                var child = advance(node, new Control(stride, look, actions));
                 if (child != null) next.add(rank(child));
             }
         }
@@ -474,12 +487,17 @@ final class ActionSearch {
     }
 
     private Node search(Node start, int earliest) {
+        return search(start, earliest, width, STRIDE);
+    }
+
+    private Node search(Node start, int earliest, int breadth, int initialStride) {
         List<Node> beam = List.of(start);
         for (int layer = 0; layer < LAYERS && !beam.isEmpty() && steps < budget; layer++) {
+            int stride = layer < 3 ? initialStride : STRIDE;
             var children = new ArrayList<Node>();
             for (var node : beam) {
-                if (node.frame.mode() == Mode.GLIDE) expand(node, false, children);
-                if (node.frame.tick() >= earliest && canFire(node.frame)) expand(node, true, children);
+                if (node.frame.mode() == Mode.GLIDE) expand(node, false, children, stride);
+                if (node.frame.tick() >= earliest && canFire(node.frame)) expand(node, true, children, stride);
             }
             children.sort(Comparator.comparingDouble(Node::score).reversed());
             beam = new ArrayList<>();
@@ -493,7 +511,7 @@ final class ActionSearch {
                     var end = connect(node);
                     if (end != null) return end;
                 }
-                if (beam.size() == width) break;
+                if (beam.size() == breadth) break;
             }
         }
         return null;

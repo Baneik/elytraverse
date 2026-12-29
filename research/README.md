@@ -49,7 +49,11 @@ CSV 中 `steps`、`searches`、`peak` 分别记录累计搜索步数、搜索次
 
 加入 `-Dkinetic.smooth=true` 可用完整分支搜索的剩余预算平滑滑翔末段。只有在最后一枚烟花已确认熄火后才调整朝向，并重新计算落地。比较相同模式、样本和预算的 `totalTurns90`（所有时序中超过 90° 的转向总次数）与 `maxTurn`（最大单拍转角），同时留意 `steps` 的变化。
 
-`NO_PLAN` 表示起飞前没找到方案，不能据此判定洞穴不连通。`INPUT_END` 表示途中没有后续操纵，`AMBIGUOUS` 表示观测速度不足以区分状态。只有 `SUCCESS` 表示该次回放在目标站稳。
+在 `STAGED` 和 `STAGED32` 中，可加 `-Dkinetic.refineGlide=true` 尝试更短的滑翔动作，默认关闭。观测到最后一枚烟花提前熄火、未能直接接入降落时，先每层只保留一个候选，再试原搜索宽度。仍失败时，依次将前三个动作各从 4 拍缩短到 2 拍、1 拍，后续动作仍为 4 拍。所有尝试共用原有步数上限。
+
+`NO_PLAN` 表示起飞前没找到方案，不能据此判定洞穴不连通。`INPUT_END` 表示途中没有后续操纵，`AMBIGUOUS` 表示观测速度不足以区分状态，`IMPACT` 表示触地时水平速度仍达到巡航控制器的拒绝阈值。只有 `SUCCESS` 表示该次回放在目标站稳。
+
+[KineticRecovery](../core/src/test/java/elytraverse/core/KineticRecovery.java) 单独验证首枚烟花推进中受到一次轻微水平推挤后，原操纵能否继续使用。已从观测确认推进延迟后，从实测位置和速度出发，逐一核对剩余燃时和后续点火时序。缺少必要地形、无法区分分支、超出预算或任一分支不能安全站稳时，均不返回操纵。[RecoveryChecks](../core/src/test/java/elytraverse/core/RecoveryChecks.java) 随 `Checks` 运行，逐条独立回放通过验证的分支。此验证只用于研究，未接入正式客户端。
 
 ## 按问题阅读
 

@@ -13,7 +13,7 @@ final class KineticChecks {
     private static final Block WALL = new Block(Shape.SOLID, "");
     private static final Block PAD = new Block(Shape.SOLID, "pad");
 
-    private record Gate(int distance, int offset) {
+    record Gate(int distance, int offset) {
         Scenario task() {
             return CavernStudy.task(new CavernStudy.Pair(new Vec(.5, 64, .5), new Vec(.5, 64, distance + .5)));
         }
@@ -159,6 +159,7 @@ final class KineticChecks {
         twin(false);
         twin(true);
         staged();
+        RecoveryChecks.check();
 
         var longer = new Gate(64, 12);
         var mixed = new Timing(new int[]{2, 1}, new int[]{20, 31});
@@ -180,5 +181,20 @@ final class KineticChecks {
         require(invalid.next() != null, "missing jump");
         invalid.observe(Vec.ZERO);
         require(invalid.next() == null, "continued after an impossible velocity");
+        refinedGlide();
+    }
+
+    private static void refinedGlide() {
+        // With a single beam entry only the shorter actions can recover this gate.
+        var gate = new Gate(82, 3);
+        var task = gate.task();
+        var coarse = ActionSearch.staged(task, gate.map(Block.AIR), 1, BUDGET, true, false);
+        require(coarse.status() == ActionSearch.Status.NO_CONTINUATION, "expected a missed glide");
+        var fine = ActionSearch.staged(task, gate.map(Block.AIR), 1, BUDGET, true, false, true);
+        var stats = verify(task, gate.map(Block.AIR), gate.map(Block.AIR), fine.paths(), 26, (t, e) -> {});
+        require(fine.steps() <= BUDGET && fine.slots() == 1 && stats.used1() == 26, "incomplete refined glide");
+        var capped = ActionSearch.staged(task, gate.map(Block.AIR), 1, fine.steps() - 1, true, false, true);
+        require(capped.status() == ActionSearch.Status.STEP_LIMIT && capped.paths().isEmpty()
+                && capped.steps() < fine.steps(), "refinement reset budget");
     }
 }
