@@ -62,6 +62,7 @@ public final class Cruise {
     private FlightLoops loops;
     private int retryAfter;
     private int settleUntil;
+    private int nextBrake;
     private boolean predicting, contactAhead, brakeEarly, seekAlternate;
 
     // During a static trial consecutive forecasts overlap. Each replay state
@@ -998,6 +999,13 @@ public final class Cruise {
             boolean maneuver = i < duration || extended && f.boostLeft() > 0;
             var c = i == 0 ? first : alt == HOLD ? bridge.at(f)
                     : guide(f, Power.COAST, maneuver ? alt : follow, climbPitch, ridge);
+            // Live states never reuse a simulated transition. Keep only the next
+            // steering suggestion on the observed branch of a sharp powered turn.
+            // The original check must already cover the latest possible burnout.
+            if (i == 1 && !trial && !predicting && horizon >= HORIZON
+                    && f.boostLeft() > 0 && f.boostLeft() < HORIZON && canContinueDeparture() && c.actions().isEmpty()
+                    && Guidance.dot(Physics.prepare(frame.look()).sight(), Physics.prepare(f.look()).sight()) < -.5)
+                state.command = c;
             if (alt == EXIT && c.actions().contains(IGNITE)
                     && (!canIgnite(f) || mayLeaveOwner(f.velocity().scale(Plan.DELAY)))) {
                 fault = f;
@@ -1455,6 +1463,63 @@ public final class Cruise {
         fault = previousFault;
         contactAhead = contact;
         return glide;
+    }
+
+    // Only the initial impulse of a fully checked departure has a stable
+    // guide. Rolling segments and later boosts can require a new entry angle.
+    private boolean canContinueDeparture() {
+        return frame.requested() == 1 && !smooth && seen && !extending && !exploring()
+                && trialEstimate != null && corridor != null && corridor.landing();
+    }
+
+    // Before reversing a second time, try just one more tick of the previous
+    // correction. Over the pad the braking point can cross the target instead,
+    // so ease that turn without requiring horizontal progress during descent.
+    private Candidate continueTurn(Candidate fresh, int limit, boolean preview) {
+        if (trial || predicting || recovering || corridor == null || !arrival.isEmpty()
+                || exit != null || endurance != null || frame.boostLeft() >= HORIZON
+                || steps + HORIZON * (BURN_SPREAD + 2) > limit) return fresh;
+        double distance = task.target().distance(frame.position());
+        boolean cruise = distance > CRUISE_DISTANCE;
+        var aim = fresh.command.look();
+        Control cmd;
+        if (cruise) {
+            if (current.command == null || !canContinueDeparture()) return fresh;
+            var sight = Physics.prepare(frame.look()).sight();
+            if (Guidance.dot(sight, Physics.prepare(aim).sight()) > -.5
+                    || Guidance.dot(sight, Physics.prepare(current.command.look()).sight()) < .5) return fresh;
+            cmd = current.command;
+        } else {
+            if (!seen || maze == null || !maze.last() || mazeFrontier || corridor.tracking != DIVE
+                    || frame.boostLeft() > BURN_SPREAD || distance > APPROACH_RADIUS / 2
+                    || frame.position().y() - task.target().center().y() <= 2 * HORIZON * LEVEL_SINK) return fresh;
+            double previous = toRadians(-frame.look().yaw());
+            double change = IEEEremainder(toRadians(-aim.yaw()) - previous, 2 * PI);
+            // At full cruise speed the last impulse may need a braking
+            // component to keep the short glide approach within reach.
+            boolean brake = frame.boostLeft() == 1 && frame.velocity().horizontal() > 1.5;
+            double turn = brake ? 3 * PI / 4 : PI / 2;
+            if (abs(change) <= turn || !turnRoom && !hasTurnRoom(task.target().center(), 2)) return fresh;
+            cmd = new Control(1, look(previous + copySign(turn, change), aim.pitch()), Set.of());
+        }
+
+        // Repeat the complete check on the current terrain and remaining burn.
+        // On failure accept() restores both original observation branches.
+        var path = preview ? new ArrayList<Replay.Frame>() : null;
+        if (preview) path.add(frame);
+        var previousFault = fault;
+        boolean contact = contactAhead;
+        nominal = alternative = null;
+        contactAhead = extended = false;
+        proximity = Proximity.CLEAR;
+        if (check(current, HORIZON, 0, HORIZON, MANEUVER_PITCH, cmd, path)
+                && nominal.frame.impact() == null && proximity == Proximity.CLEAR && !contactAhead
+                && (!cruise || Double.isFinite(checkedProgress) && checkedProgress >= 0))
+            return new Candidate(cmd, preview ? List.copyOf(path) : List.of(),
+                    nominal, alternative, false, false);
+        fault = previousFault;
+        contactAhead = contact;
+        return fresh;
     }
 
     private Decision accept(Candidate c) {
@@ -2245,9 +2310,47 @@ public final class Cruise {
                 d.targetKnown(), d.ignitionDeferred(), d.evidence());
     }
 
+    // When the projected position just crosses a short descending
+    // guide, its near-zero horizontal remainder can reverse yaw by 180
+    // degrees. Finish one tick of braking, then let guidance turn again.
+    private Decision coastThroughBend(Decision d, boolean preview) {
+        if (maze == null || mazeFrontier || corridor == null || corridor.tracking != DIVE
+                || trial || predicting || recovering || frame.tick() < nextBrake || remainingRockets(frame) <= 1
+                || !d.command().actions().isEmpty() || d.work() + HORIZON > SEARCH_LIMIT
+                || task.target().distance(frame.position()) <= APPROACH_RADIUS) return d;
+        var v = frame.velocity();
+        var before = frame.look();
+        var after = d.command().look();
+        if (before.pitch() < 0 || after.pitch() < 0 || v.horizontal() >= BOOST_SPEED
+                || v.horizontal() <= .55 || Guidance.dot(Physics.prepare(before).sight(), v.withY(0)) >= 0
+                || Guidance.dot(Physics.prepare(before).sight(), Physics.prepare(after).sight()) > -.5) return d;
+        var aim = corridorAim();
+        if (aim == null || aim.add(frame.position().scale(-1)).add(v.scale(-GLIDE_LEAD)).horizontal() > MARGIN)
+            return d;
+        var pilot = new Cruise(this, map);
+        pilot.predicting = false;
+        pilot.proximity = Proximity.CLEAR;
+        var cmd = new Control(1, new Physics.Look(before.yaw(), after.pitch()), Set.of());
+        var path = preview ? new ArrayList<Replay.Frame>() : null;
+        if (preview) path.add(frame);
+        if (pilot.check(pilot.current, HORIZON, 0, HORIZON, MANEUVER_PITCH, cmd, path)
+                && pilot.proximity == Proximity.CLEAR && !pilot.contactAhead
+                && pilot.nominal.frame.impact() == null && pilot.checkedProgress > 0) {
+            nominal = pilot.nominal;
+            alternative = pilot.alternative;
+            extended = false;
+            nextBrake = frame.tick() + HORIZON;
+            return new Decision("PREFIX", cmd, preview ? List.copyOf(path) : List.of(),
+                    d.work() + pilot.steps, seen, d.ignitionDeferred(), null);
+        }
+        return new Decision(d.status(), d.command(), d.preview(), d.work() + pilot.steps,
+                d.targetKnown(), d.ignitionDeferred(), d.evidence());
+    }
+
     private Decision monitor(Decision d, boolean preview) {
         if (d.command() == null || !seen || frame.mode() != Mode.GLIDE || awaitingCoast()
                 || !arrival.isEmpty() || exit != null || endurance != null || !stock(frame)) return d;
+        d = coastThroughBend(d, preview);
         boolean ignite = d.command().actions().contains(IGNITE);
         boolean covered = corridor != null || extending || trialEstimate != null || Double.isFinite(ceiling);
         // A previously verified passage can close. Check the glide while
@@ -2913,6 +3016,9 @@ public final class Cruise {
                         // Holding the previous escape here can keep flying backwards.
                         if (alt != 0 && !wholeRoute && !finalVisible && !ignite)
                             candidate = softenReversal(candidate, fallback, limit, preview);
+                        if (!wholeRoute && alt == 0 && !ignite && frame.boostLeft() > 0
+                                && !extended && !conserve && fallback == null)
+                            candidate = continueTurn(candidate, limit, preview);
                         return accept(candidate);
                     }
                     if (fallback == null) {
