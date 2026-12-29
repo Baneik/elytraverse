@@ -81,6 +81,10 @@ final class Corridor {
         return end == End.FRONTIER;
     }
 
+    Corridor asWaypoint() {
+        return new Corridor(path, End.WAYPOINT);
+    }
+
     Corridor asFrontier() {
         return new Corridor(path, End.FRONTIER);
     }
@@ -334,6 +338,12 @@ final class Corridor {
         var search = new Search(map, End.FRONTIER);
         search.lateral = mode == Frontier.SIDE;
         return search.find(start, toward, false, ground && !narrow ? 1 : 0);
+    }
+
+    // Keep enough room to correct the exit if the newly loaded terrain
+    // does not continue straight ahead.
+    boolean openExit(Terrain map) {
+        return new Search(map, end).wide(endpoint(), 2);
     }
 
     // A remembered position is only a search target. Rebuild each direction

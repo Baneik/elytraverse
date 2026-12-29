@@ -1673,7 +1673,8 @@ public final class Cruise {
 
     private Decision extend(Vec goal, boolean finalVisible, boolean live, boolean ground) {
         var p = frame.position();
-        boolean optional = false;
+        boolean committed = exploring();
+        boolean early = false;
         if (live && exploration != null) {
             if (exploring()) {
                 if (exploration.expired(frame.tick()) || remainingRockets(frame) <= 1)
@@ -1684,11 +1685,11 @@ public final class Cruise {
                 }
             } else {
                 exploration.observe(p);
-                optional = !finalVisible && frame.mode() == Mode.GLIDE && frame.tick() % 6 == 0
+                early = !finalVisible && frame.mode() == Mode.GLIDE && frame.tick() % 6 == 0
                         && corridor != null && corridor.frontier() && corridor.straight() && startReturn(goal, true);
             }
         }
-        if (!optional) {
+        if (!early) {
             if (frame.tick() < nextExtension) return null;
             if (corridor != null && !(exploring() ? exploration.extendReturn(corridor, p)
                                                   : corridor.refresh(p, finalVisible))) return null;
@@ -1714,14 +1715,17 @@ public final class Cruise {
         if (leg == null && live && !finalVisible && !exploring() && !lateral && steps < TRIAL_LIMIT) {
             var view = map.snapshot();
             var side = Corridor.extend(view, p, goal, ground, false, Corridor.Frontier.SIDE);
-            if (side != null && verifiedExit(view, side)) leg = side;
+            // Prove the actual floor of a lateral opening before allowing
+            // the rolling controller to refresh by horizontal distance.
+            if (side != null && (!ground || side.openExit(view)) && verifiedExit(view, side.asWaypoint()))
+                leg = side;
         }
         if (live && leg != null && leg.frontier() && remainingRockets(frame) >= 3) {
             if (exploration == null) exploration = new Exploration();
             exploration.discover(map, ground ? p.withY(p.y() + 6) : p, goal, leg);
         }
         if (live && leg == null && exploration != null && frame.mode() == Mode.GLIDE
-                && (exploring() || startReturn(goal, false))) {
+                && (exploring() || !finalVisible && startReturn(goal, false))) {
             var view = map.snapshot();
             leg = exploration.next(view, p);
             if (leg != null && !verifiedExit(view, leg)) leg = null;
@@ -1732,9 +1736,9 @@ public final class Cruise {
             if (leg == null) {
                 // A speculative reversal must not displace the ordinary
                 // rolling controller if its current prefix is still valid.
-                if (optional) {
+                if (!committed) {
                     exploration.cancel();
-                    nextExtension = frame.tick();
+                    if (early) nextExtension = frame.tick();
                     return null;
                 }
                 nextExtension = frame.tick();

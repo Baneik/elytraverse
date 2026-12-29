@@ -53,6 +53,10 @@ final class ExplorationChecks {
         var p = new Vec(.5, 75, 170.5);
         var terrain = new Terrain(MAP, c -> c.z() > 96 ? Block.UNKNOWN : fork.block(c));
         var frontier = Corridor.extend(terrain, start, goal, false, false, Corridor.Frontier.CENTER);
+        var end = frontier.endpoint();
+        var pinch = new Terrain(MAP, cell -> cell.y() == (int) floor(end.y()) + 2 ? WALL : Block.AIR);
+        require(!frontier.openExit(pinch) && frontier.openExit(terrain), "room at a side exit");
+        require(!frontier.asWaypoint().nearFrontier(end.withY(end.y() - 15), 10), "verify the exit floor");
         var memory = new Exploration();
         memory.discover(terrain, start, goal, frontier);
         for (int i = 1; i <= 10; i++) memory.observe(new Vec(.5, 70 + i * .5, .5 + 16 * i));
