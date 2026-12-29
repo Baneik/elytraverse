@@ -1921,26 +1921,18 @@ public final class Cruise {
         var start = frame.position().withY(frame.position().y() + 2.5);
         var points = Maze.find(view, start, aim);
         if (points.isEmpty()) return false;
-        maze = new MazeRoute(points);
         mazeFrontier = frontier;
         layered = ascending = false;
         visibleLimit = min(steps + MAZE_LIMIT, TRIAL_LIMIT * 2);
         try {
-            var path = maze.next(view, start);
-            // Only retry a fully observed route. Check the entire flight
-            // before accepting unrestricted three-axis thrust at bends.
-            var modes = frontier ? List.of(NORMAL, CLOSE)
-                    : List.of(NORMAL, CLOSE, aim.y() < start.y() ? DIVE : THRUST);
-            for (var tracking : modes) {
-                if (path.isEmpty() || steps >= visibleLimit) break;
-                var leg = Corridor.trail(path, maze.last() && !frontier).follow(tracking);
-                // A local exit authorizes rolling exploration only when the
-                // landing is unobserved. A visible pad still needs touchdown.
-                if (frontier ? verifiedExit(view, leg) : verifyContinuation(view, leg)) {
-                    corridor = leg;
-                    extending = false;
-                    return true;
-                }
+            var powered = aim.y() < start.y() ? DIVE : THRUST;
+            var modes = frontier ? List.of(NORMAL, CLOSE) : List.of(NORMAL, CLOSE, powered);
+            if (tryMaze(view, points, modes)) return true;
+            // A flyable bend may need more room than the swept centerline.
+            // Spend only the remaining trial work, with the same landing proof.
+            if (!frontier && steps < visibleLimit) {
+                var centered = Maze.smooth(view, points);
+                if (!centered.isEmpty() && tryMaze(view, centered, List.of(powered))) return true;
             }
             maze = null;
             mazeFrontier = false;
@@ -1948,6 +1940,22 @@ public final class Cruise {
         } finally {
             visibleLimit = 0;
         }
+    }
+
+    private boolean tryMaze(Terrain view, List<Vec> points, List<Corridor.Tracking> modes) {
+        maze = new MazeRoute(points);
+        var path = maze.next(view, points.getFirst());
+        for (var tracking : modes) {
+            if (path.isEmpty() || steps >= visibleLimit) break;
+            var leg = Corridor.trail(path, maze.last() && !mazeFrontier).follow(tracking);
+            // Only an unobserved destination may use a local exit as its proof.
+            if (mazeFrontier ? verifiedExit(view, leg) : verifyContinuation(view, leg)) {
+                corridor = leg;
+                extending = false;
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean atMazeExit() {

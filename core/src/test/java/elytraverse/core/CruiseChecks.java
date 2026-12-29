@@ -689,6 +689,7 @@ final class CruiseChecks {
         ShaftGlideChecks.check();
         VisibleExitChecks.check();
         MazeChecks.check();
+        MazeSmoothingChecks.check();
         MazeRouteChecks.check();
         MazeFlightChecks.check();
         MazeTrackingChecks.check();
