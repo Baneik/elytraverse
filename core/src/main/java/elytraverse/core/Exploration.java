@@ -18,7 +18,7 @@ final class Exploration {
     private final List<Cruise.Passage> learned = new ArrayList<>();
     private int returns;
     private int fork = -1, nextMark, deadline;
-    private Vec exit;
+    private Vec exit, alternate;
     private boolean outbound;
 
     boolean active() {
@@ -36,7 +36,7 @@ final class Exploration {
     void observe(Vec p) {
         if (active()) return;
         for (var mark : trail)
-            if (!mark.exits.isEmpty()) mark.exits.removeIf(q -> dist(p, q) < SPACING);
+            if (!mark.exits.isEmpty()) mark.exits.removeIf(q -> sameOpening(p, q));
         if (!trail.isEmpty() && dist(p, trail.getLast().position) < SPACING) return;
         if (trail.size() == MAX_MARKS) trail.removeFirst();
         trail.add(new Mark(p, new ArrayList<>()));
@@ -80,7 +80,7 @@ final class Exploration {
             if (selected || size < 4) continue;
             var center = end.add(across.scale((double) x / size - WIDTH / 2))
                     .withY(end.y() + STEP * ((double) y / size - HEIGHT / 2));
-            if (dist(end, center) < SPACING || shape(map, center) != Terrain.Shape.AIR) continue;
+            if (sameOpening(end, center) || shape(map, center) != Terrain.Shape.AIR) continue;
             candidates.add(center);
         }
         candidates.sort(Comparator.comparingDouble(q -> dist(from, q) + dist(q, goal)));
@@ -88,15 +88,21 @@ final class Exploration {
         int probes = 0;
         for (var q : candidates) {
             if (mark.exits.size() >= 2 || probes >= 2) break;
-            if (retired(q) || mark.exits.stream().anyMatch(v -> dist(v, q) < SPACING)) continue;
+            if (retired(q) || mark.exits.stream().anyMatch(v -> sameOpening(v, q))) continue;
             // Don't invent a junction between parallel tunnels through a wall.
             probes++;
             if (Corridor.branch(map, mark.position, q)) mark.exits.add(q);
         }
     }
 
+    // Two sampled floors can share an X/Z column inside the trail spacing.
+    // Keep the full 10-block arrival radius accepted by the prefix trial.
+    private static boolean sameOpening(Vec a, Vec b) {
+        return abs(a.y() - b.y()) < 10 && dist(a, b) < SPACING;
+    }
+
     private boolean retired(Vec point) {
-        return retired.stream().anyMatch(v -> dist(v, point) < SPACING);
+        return retired.stream().anyMatch(v -> sameOpening(v, point));
     }
 
     private static int enqueue(boolean[] cells, int[] queue, int size, int index) {
@@ -148,14 +154,21 @@ final class Exploration {
             mark.exits.removeIf(this::retired);
             if (mark.exits.isEmpty()) continue;
             if (!obstructed(map, p, goal, early)) return false;
-            var candidate = mark.exits.getFirst();
-            double travel = back + dist(mark.position, candidate);
             // Reserve time for the approach and at least one subsequent
             // ignition. These are admission estimates, never collision proof.
-            if (travel > (rockets - 1) * 72.0 || travel + dist(candidate, goal) + 80 > ticks) continue;
+            alternate = null;
+            double travel = 0;
+            for (var candidate : mark.exits) {
+                double cost = back + dist(mark.position, candidate);
+                if (cost > (rockets - 1) * 72.0 || cost + dist(candidate, goal) + 80 > ticks) continue;
+                if (exit == null) exit = candidate;
+                else alternate = candidate;
+                travel = max(travel, cost);
+            }
+            if (exit == null) continue;
             fork = i;
             nextMark = trail.size() - 1;
-            exit = mark.exits.removeFirst();
+            mark.exits.remove(exit);
             returns++;
             retired.add(exit);
             deadline = frame.tick() + (int) ceil(2 * travel) + 60;
@@ -179,24 +192,36 @@ final class Exploration {
 
     // Only the real aircraft can retire the return trail or cross an exit.
     boolean advance(Corridor leg, Vec p) {
-        if (!leg.waypoint()) return false;
+        if (!active() || !leg.waypoint()) return false;
         if (!outbound && nextMark == fork && leg.nearFrontier(p, SPACING)) {
             for (int i = fork + 1; i < trail.size(); i++) {
                 var discarded = trail.get(i).position;
                 retired.add(discarded);
-                learned.removeIf(passage -> dist(discarded, passage.to()) < SPACING);
+                learned.removeIf(passage -> sameOpening(discarded, passage.to()));
             }
             trail.subList(fork + 1, trail.size()).clear();
             outbound = true;
             return true;
         }
-        if (outbound && leg.nearFrontier(p, SPACING)) {
+        if (outbound && leg.nearFrontier(p, SPACING) && sameOpening(p, exit)) {
             learned.add(new Cruise.Passage(trail.get(fork).position, p));
             exit = null;
             observe(p);
             return true;
         }
         return false;
+    }
+
+    // A remembered exit may have closed or failed the flight trial. Only
+    // switch at the fork, sharing the same return deadline and trial budget.
+    Corridor nextAlternative(Terrain map, Vec p) {
+        if (!active() || !outbound || alternate == null || retired(alternate)
+                || dist(p, trail.get(fork).position) >= SPACING) return null;
+        exit = alternate;
+        alternate = null;
+        trail.get(fork).exits.remove(exit);
+        retired.add(exit);
+        return Corridor.waypoint(map, p, exit);
     }
 
     Corridor next(Terrain map, Vec p) {

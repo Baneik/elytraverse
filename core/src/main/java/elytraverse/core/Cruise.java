@@ -1724,7 +1724,12 @@ public final class Cruise {
                 && (exploring() || startReturn(goal, false))) {
             var view = map.snapshot();
             leg = exploration.next(view, p);
-            if (leg == null || !verifiedExit(view, leg)) {
+            if (leg != null && !verifiedExit(view, leg)) leg = null;
+            if (leg == null && steps < TRIAL_LIMIT) {
+                leg = exploration.nextAlternative(view, p);
+                if (leg != null && !verifiedExit(view, leg)) leg = null;
+            }
+            if (leg == null) {
                 // A speculative reversal must not displace the ordinary
                 // rolling controller if its current prefix is still valid.
                 if (optional) {
