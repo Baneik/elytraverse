@@ -162,7 +162,18 @@ final class RocketSupply {
         if (!player.isFallFlying()) return "USE_REJECTED";
         if (remaining() <= 0 || !reconcile(inventory)) return "ROCKET_CHANGED";
         var source = stacks.get(index);
-        if (!Controls.inventoryFree(mc)) return "INVENTORY_BUSY";
+        if (!Controls.inventoryFree(mc)) {
+            if (source.slot == GameData.selected(inventory) || source.slot == Inventory.SLOT_OFFHAND) {
+                if (!Controls.idleInventory(mc)) return "INVENTORY_BUSY";
+            } else {
+                // Never select or swap under the cursor. Closing the screen can
+                // trigger other mods' inventory callbacks before this same burn.
+                if (!Controls.closeInventory(mc)) return "INVENTORY_BUSY";
+                if (mc.gameMode == null || !player.isFallFlying() || player.isUsingItem()) return "USE_REJECTED";
+                if (!reconcile(inventory)) return "ROCKET_CHANGED";
+                source = stacks.get(index);
+            }
+        }
         String failure = fire(mc, log, source);
         if (failure != null) return failure;
         spent++;

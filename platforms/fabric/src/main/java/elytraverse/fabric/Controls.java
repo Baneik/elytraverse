@@ -7,11 +7,14 @@ import elytraverse.core.Vec;
 import static elytraverse.core.Scenario.Action.*;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
@@ -34,10 +37,40 @@ final class Controls {
         return item.is(Items.ELYTRA) ? item.getMaxDamage() - item.getDamageValue() : 0;
     }
 
+    private static boolean playerMenuFree(LocalPlayer player) {
+        return player != null && player.containerMenu == player.inventoryMenu
+                && player.inventoryMenu.getCarried().isEmpty();
+    }
+
     static boolean inventoryFree(Minecraft mc) {
+        return playerMenuFree(mc.player) && !(Game.screen(mc) instanceof AbstractContainerScreen<?>);
+    }
+
+    static boolean idleInventory(Minecraft mc) {
+        var screen = Game.screen(mc);
+        if (screen == null || screen.getClass() != InventoryScreen.class || Game.overlay(mc)
+                || !playerMenuFree(mc.player)) return false;
         var menu = mc.player.inventoryMenu;
-        return mc.player.containerMenu == menu && menu.getCarried().isEmpty()
-                && !(Game.screen(mc) instanceof AbstractContainerScreen<?>);
+        if (((InventoryScreen) screen).getMenu() != menu) return false;
+        // Closing a full inventory can drop items returned from the crafting grid.
+        for (int i = InventoryMenu.CRAFT_SLOT_START; i < InventoryMenu.CRAFT_SLOT_END; i++)
+            if (menu.getSlot(i).hasItem()) return false;
+        return true;
+    }
+
+    static boolean closeInventory(Minecraft mc) {
+        if (!idleInventory(mc)) return false;
+        var player = mc.player;
+        Game.screen(mc).onClose();
+        return mc.player == player && Game.screen(mc) == null && !Game.overlay(mc) && inventoryFree(mc);
+    }
+
+    static boolean closeForHandoff(Minecraft mc) {
+        var screen = Game.screen(mc);
+        if (screen == null) return true;
+        if (!(screen instanceof ChatScreen || screen instanceof GameScreen)) return closeInventory(mc);
+        Game.open(mc, null);
+        return Game.screen(mc) == null;
     }
 
     static int level(LocalPlayer p) {
