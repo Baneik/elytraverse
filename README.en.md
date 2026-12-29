@@ -20,7 +20,7 @@ Take off from the mouth of a cave, clear the ridge and land back at your base. E
 
 ### First flight
 
-Install [Fabric](https://fabricmc.net/use/installer/) for your Minecraft Java version. Put the matching [Elytraverse JAR](https://github.com/Baneik/elytraverse/releases/latest) and [Fabric API](https://modrinth.com/mod/fabric-api) in your instance’s `mods` folder. Pack an Elytra and plain rockets without explosion effects. Elytraverse can equip the wings at takeoff and switch back to your chestplate after landing. Unbreaking extends the estimated flight time. Emergency landings still use the actual durability left. The interface follows your game language and supports English and Simplified Chinese.
+Install [Fabric](https://fabricmc.net/use/installer/) for your Minecraft Java version. Put the matching [Elytraverse JAR](https://github.com/Baneik/elytraverse/releases/latest) and [Fabric API](https://modrinth.com/mod/fabric-api) in your instance’s `mods` folder. Pack an Elytra and plain rockets without explosion effects. Wait for all status effects to wear off before takeoff. Elytraverse can equip the wings at takeoff and switch back to your chestplate after landing. Unbreaking extends the estimated flight time. Emergency landings still use the actual durability left. The interface follows your game language and supports English and Simplified Chinese.
 
 | | Default controls |
 | --- | --- |
@@ -34,7 +34,7 @@ Install [Fabric](https://fabricmc.net/use/installer/) for your Minecraft Java ve
 
 **All six builds support single-player worlds and multiplayer servers. Only the client needs Elytraverse.** You can’t use it on Realms or while hosting a world you’ve opened to LAN.
 
-Server flight is off by default. Check that the server allows automated flight, then enable **G → Flight → Server flight** each time you connect.
+Server flight is off by default. Check that the server allows automated flight, then enable **G → Flight → Server flight** each time you connect. Places are saved by server address and dimension. If the server switches worlds, check your old coordinates before flying.
 
 You can’t pause a multiplayer world, so stay ready to take over. If you enable **Exit on diversion**, Elytraverse disconnects only after you come to a stop at an alternate landing spot. You stay connected when you reach your destination.
 
