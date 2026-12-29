@@ -17,8 +17,12 @@ final class LowPassChecks {
     private static final Block PAD = new Block(Shape.SOLID, "pad");
 
     private static Block read(Cell cell) {
+        return read(cell, 20);
+    }
+
+    private static Block read(Cell cell, int padX) {
         int x = cell.x(), y = cell.y() - 80, z = cell.z();
-        if (y == -1 && abs(x - 20) <= 1 && abs(z - 86) <= 1) return PAD;
+        if (y == -1 && abs(x - padX) <= 1 && abs(z - 86) <= 1) return PAD;
         if (y < 0 || z < -3 || z > 110 || abs(x) > 50) return WALL;
         if (z < 21) return abs(x) <= 4 && y < (z < 1 ? 6 : 2) ? Block.AIR : WALL;
         return y < 15 ? Block.AIR : WALL;
@@ -32,6 +36,15 @@ final class LowPassChecks {
                     throw new AssertionError("low pass " + delay + " " + offset + " " + result);
             }
         }
+
+        // Both burn extremes clear this turn. At 24 impulses the pilot
+        // needs a live recovery at tick 36, outside the launch proof.
+        var turn = TASK.withTarget(new Scenario.Target("pad", new Vec(35.5, 80, 86.5), .6, 0));
+        var baffle = new Terrain(turn.known(), c -> c.z() >= 47 && c.z() < 50 && c.x() >= 5
+                ? WALL : read(c, 35));
+        var refused = new Cruise(turn, baffle, 1).decide(false);
+        if (refused.command() != null || !refused.status().equals("CORRIDOR_SEARCH"))
+            throw new AssertionError("unchecked mid-burn turn " + refused.status());
 
         // A launch proof cannot authorize the delayed request if the
         // tunnel becomes unknown after deployment.
