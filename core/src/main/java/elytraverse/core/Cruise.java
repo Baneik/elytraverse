@@ -61,6 +61,7 @@ public final class Cruise {
     private int forecastWork, checkedBurn = -1, nextForecast;
     private FlightLoops loops;
     private int retryAfter;
+    private int settleUntil;
     private boolean predicting, contactAhead, brakeEarly, seekAlternate;
 
     // During a static trial consecutive forecasts overlap. Each replay state
@@ -188,6 +189,7 @@ public final class Cruise {
         frame = source.frame;
         recovering = source.recovering;
         ignitionHoldUntil = source.ignitionHoldUntil;
+        settleUntil = source.settleUntil;
         current = new Next(source.current.world.fork(view), frame, null);
         if (source.corridor != null) corridor = source.corridor.copy();
         if (source.maze != null) maze = source.maze.copy();
@@ -2199,6 +2201,50 @@ public final class Cruise {
                 d.targetKnown(), d.ignitionDeferred(), d.evidence());
     }
 
+    // A safe open-loop burn can still be overturned by the next observation.
+    // The first response is shared by both possible ignition delays.
+    private boolean reversesAfterRequest(Terrain view, Control command) {
+        var pilot = new Cruise(this, view);
+        var start = pilot.select(false, false);
+        forecastWork += start.work() - pilot.reused;
+        pilot.reused = 0;
+        if (!command.equals(start.command())) return false;
+        pilot.sample(false, 0);
+        var next = pilot.select(false, false);
+        forecastWork += next.work() - pilot.reused;
+        if (next.command() == null) return false;
+        var requested = Physics.prepare(command.look()).sight();
+        var response = Physics.prepare(next.command().look()).sight();
+        return Guidance.dot(requested, response) < -.5;
+    }
+
+    // Try coasting past the bend before spending the impulse. Select on
+    // a fork of the live map so that a failed experiment leaves the checked
+    // command intact and the accepted successor observes later terrain edits.
+    private Decision settleClimb(Decision d, boolean preview) {
+        var view = map.snapshot();
+        forecastWork = 0;
+        if (reversesAfterRequest(view, d.command())) {
+            int previous = settleUntil;
+            settleUntil = frame.tick() + Plan.DELAY + 1;
+            var pilot = new Cruise(this, map);
+            var glide = pilot.select(preview, false);
+            forecastWork += glide.work() - pilot.reused;
+            var expected = glide.command();
+            if (expected != null && expected.actions().isEmpty() && pilot.nominal.frame.impact() == null
+                    && landingTrials(view, null, expected, 0, BURN_SPREAD, BURN_SPREAD / 2, BURN_SPREAD / 2 + 1)) {
+                nominal = pilot.nominal;
+                alternative = pilot.alternative;
+                extended = pilot.extended;
+                return new Decision(glide.status(), expected, glide.preview(), d.work() + forecastWork,
+                        glide.targetKnown(), glide.ignitionDeferred(), glide.evidence());
+            }
+            settleUntil = previous;
+        }
+        return new Decision(d.status(), d.command(), d.preview(), d.work() + forecastWork,
+                d.targetKnown(), d.ignitionDeferred(), d.evidence());
+    }
+
     private Decision monitor(Decision d, boolean preview) {
         if (d.command() == null || !seen || frame.mode() != Mode.GLIDE || awaitingCoast()
                 || !arrival.isEmpty() || exit != null || endurance != null || !stock(frame)) return d;
@@ -2215,6 +2261,14 @@ public final class Cruise {
                 && task.target().distance(frame.position()) > CRUISE_DISTANCE
                 && loops.repeated(frame, task.target().center(), corridorAim(), d.command()))
             return retryLoop(d, preview);
+        if (ignite && !last && !seekAlternate && !trial && !predicting && !recovering
+                && (settleUntil == 0 || frame.tick() >= settleUntil + HORIZON)
+                && smooth && !anticipate && maze == null && !extending && !layered && !exploring()
+                && corridor != null && corridor.landing() && task.target().distance(frame.position()) > CRUISE_DISTANCE
+                && frame.velocity().y() > 0 && d.command().look().pitch() < 0
+                && Guidance.dot(Physics.prepare(d.command().look()).sight(),
+                        task.target().center().add(frame.position().scale(-1))) > 0)
+            return settleClimb(d, preview);
         boolean rolling = (extending || reserve)
                 && (checkedBurn != frame.requested() || frame.tick() >= nextForecast);
         if (!last && (ignite || !rolling && (!contactAhead || brakeEarly))) return d;
@@ -2767,6 +2821,8 @@ public final class Cruise {
             int options = !extended && changePower && !glideFirst && (alt == 0 || alt == 1) ? 2 : 1;
             Power power = extended || options == 2 && alt == 1 ? Power.BOOST : Power.AUTO;
             if (glideFirst) power = i < DIRECTIONS ? Power.COAST : Power.BOOST;
+            // Try the checked glide first. Keep the powered fallback if the view changes.
+            if (frame.tick() < settleUntil && alt == 0 && options == 2) power = Power.COAST;
             if (refine || alt == BRAKE || alt == GLIDE_BRAKE) power = Power.COAST;
             double lower = 0, upper = 0;
             if (refine) {

@@ -30,11 +30,27 @@ final class FlightEscapeChecks {
             throw new AssertionError("repeated approach " + burn + " " + result);
     }
 
+    private static void climb() {
+        var task = TASK.withTarget(new Scenario.Target("pad", new Vec(.5, 61, 97.5), .6, 0));
+        var result = EnclosureStudy.run(task, c -> {
+            int x = c.x(), y = c.y(), z = c.z();
+            if (y == 60 && abs(x) <= 1 && abs(z - 97) <= 1) return PAD;
+            if (abs(x) > 47 || z < -30 || z > 122 || y < (z < 51 ? 64 : 61) || y >= 99) return WALL;
+            if (z >= 51 && z < 55 && (abs(x - 19) > 6 || y < 94 || y >= 97)) return WALL;
+            return Block.AIR;
+        }, 1, 2, 8, 0, null, 0, 1, 97);
+        // Requesting the second rocket too early turns the glider back
+        // into the room. Coasting around the bend avoids a third rocket.
+        if (!result.status().equals("SUCCESS") || result.rockets() > 2)
+            throw new AssertionError("climbing reversal " + result);
+    }
+
     static void check() {
         // At 27 impulses the original approach exhausted the stock. At 29
         // a return near the wall sets up a useful extra run at the opening.
         fly(27);
         fly(29);
+        climb();
     }
 
     public static void main(String[] args) {
