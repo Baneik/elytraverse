@@ -52,6 +52,7 @@ final class Corridor {
     static final int CORNER_STEP = 3;
     private static final int REFRESH = 40;
     private static final int FRONTIER_WIDTH = 64;
+    private static final int PREFIX = 84;
 
     static Corridor escape(Terrain map, Vec p, Vec goal, int stride) {
         // Sample low launch layers on separate grids. The last pass centers
@@ -271,6 +272,33 @@ final class Corridor {
         return new Search(map, End.LANDING, gentle).find(start, goal, reverse, 0);
     }
 
+    // A failed flight can still provide a useful first leg. The original
+    // lattice sampled the centerline only. Check the entire connection,
+    // including the descent to the real landing level, before reusing it.
+    Corridor prefix(Terrain map, Vec goal) {
+        var start = path.getFirst();
+        double distance = remaining(start);
+        if (distance < PREFIX + REFRESH || distance > 2 * RANGE) return null;
+        var check = new Search(map, end);
+        if (!check.passage(endpoint(), goal.withY(goal.y() + .5))) return null;
+        var points = new ArrayList<Vec>();
+        points.add(start);
+        double left = PREFIX;
+        for (int i = 1; i < path.size(); i++) {
+            var a = path.get(i - 1);
+            var b = path.get(i);
+            if (!check.passage(a, b)) return null;
+            if (left <= 0) continue;
+            var delta = b.add(a.scale(-1));
+            double length = length(delta);
+            points.add(left < length ? a.add(delta.scale(left / length)) : b);
+            left -= length;
+        }
+        var exit = points.getLast();
+        if (exit.add(start.scale(-1)).horizontal() < 48 || !check.wide(exit, 2)) return null;
+        return new Corridor(points, End.WAYPOINT);
+    }
+
     // The lower endpoint is where a roof distinguishes a different floor
     // from an ordinary climb up a hill. Unknown cells cannot establish a roof.
     private static int partition(Terrain map, Vec p, Vec goal) {
@@ -359,15 +387,14 @@ final class Corridor {
 
         // Overlap the probes at the distance where live guidance normally
         // refreshes. Skip later points that merely repeat the direct bearing.
-        int lead = 84;
         var hints = new ArrayList<Cruise.Passage>();
         for (int i = 0; i < Cruise.MAX_PASSAGES; i++) {
-            int advance = i * (lead - REFRESH);
+            int advance = i * (PREFIX - REFRESH);
             var origin = i == 0 ? from : route.ahead(start, false, advance);
             // Near the destination, let newly visible geometry drive the
             // approach instead of chaining turns toward a speculative pad.
             if (i > 0 && toward.add(origin.scale(-1)).horizontal() <= RANGE) break;
-            var exit = route.ahead(start, false, advance + lead);
+            var exit = route.ahead(start, false, advance + PREFIX);
             var leg = exit.add(origin.scale(-1));
             if (leg.horizontal() < 48) break;
             if (i > 0) {

@@ -41,6 +41,8 @@ final class Exploration {
     private int nextMark, deadline;
     private Vec exit, alternate;
     private boolean outbound;
+    private Vec checkpoint;
+    private int checkpointTick, checkpointRockets, nextProbe;
 
     boolean active() {
         return exit != null;
@@ -168,6 +170,56 @@ final class Exploration {
 
     private static Terrain.Shape shape(Terrain map, Vec p) {
         return map.at((int) floor(p.x()), (int) floor(p.y()), (int) floor(p.z())).shape();
+    }
+
+    // Track actual displacement through a room, independent of the current
+    // guide. Crossing a chunk boundary can repeatedly replace the guide.
+    boolean stalled(Replay.Frame frame, Vec goal) {
+        var p = frame.position();
+        if (checkpoint == null || dist(checkpoint, p) >= 2 * SPACING
+                || dist(checkpoint, goal) - dist(p, goal) >= SPACING) {
+            checkpoint = p;
+            checkpointTick = frame.tick();
+            checkpointRockets = frame.requested();
+        }
+        return frame.tick() >= nextProbe && frame.tick() - checkpointTick >= 72
+                && frame.requested() - checkpointRockets >= 2;
+    }
+
+    // A distant cross-section can be a single connected opening despite a
+    // nearby bottleneck. Try a different floor or bearing in the current room.
+    // These points are only candidates for Cruise's ordinary waypoint trials.
+    boolean breakLoop(Terrain map, Replay.Frame frame, Vec goal, int rockets, int ticks) {
+        if (active() || returns >= MAX_RETURNS || rockets < 3 || ticks < 120 || current == null) return false;
+        nextProbe = frame.tick() + 24;
+        if (begin(map, frame, goal, rockets, ticks, false)) return true;
+        var p = frame.position();
+        var delta = goal.add(p.scale(-1));
+        if (delta.horizontal() < 2 * SPACING || !obstructed(map, p, goal, false)) return false;
+        var along = delta.withY(0).scale(2 * SPACING / (sqrt(2) * delta.horizontal()));
+        var across = new Vec(-along.z(), 0, along.x());
+        var candidates = new ArrayList<Vec>();
+        int probes = 0;
+        search:
+        for (int lift : new int[] {12, 0, -12}) {
+            double y = p.y() + (delta.y() < 0 ? -lift : lift);
+            for (int side : new int[] {1, -1}) {
+                var q = p.add(along).add(across.scale(side)).withY(y);
+                if (dist(p, q) + dist(q, goal) + 80 > ticks || shape(map, q) != Terrain.Shape.AIR
+                        || retired(q) || marks.stream().anyMatch(m -> sameOpening(m.position, q))) continue;
+                if (Corridor.branch(map, p, q)) candidates.add(q);
+                if (++probes >= 4 || candidates.size() == 2) break search;
+            }
+        }
+        if (candidates.isEmpty()) return false;
+        fork = current;
+        outbound = true;
+        exit = candidates.getFirst();
+        alternate = candidates.size() == 2 ? candidates.getLast() : null;
+        retired.add(exit);
+        returns++;
+        deadline = frame.tick() + 120;
+        return true;
     }
 
     // A failed lattice search alone (including exhaustion or an unloading
@@ -320,8 +372,11 @@ final class Exploration {
             return true;
         }
         if (leg.endpoint().equals(exit)) {
-            learned.add(new Cruise.Passage(fork.position, p));
+            // A local probe has no return trail and is too short to reuse
+            // as a passage. It still contributes to the actual flight trace.
+            if (!route.isEmpty()) learned.add(new Cruise.Passage(fork.position, p));
             exit = null;
+            checkpoint = null;
             route.clear();
             observe(map, p);
             return true;

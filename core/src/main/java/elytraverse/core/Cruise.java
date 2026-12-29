@@ -33,6 +33,9 @@ public final class Cruise {
     private List<Passage> hints = List.of();
     private int nextHint;
     private boolean triedSuggestion;
+    private boolean triedVisibleExit, canTryVisibleHint;
+    private int visibleLimit;
+    private Estimate visibleEstimate;
     private Corridor suggestedLeg;
     private boolean extending, ascending, lateral;
     private boolean layered, passageRetried;
@@ -48,6 +51,8 @@ public final class Cruise {
     private static final double STEER = 20;
     private static final int TRIAL_TICKS = 330;
     private static final int TRIAL_LIMIT = 90_000;
+    private static final int VISIBLE_LIMIT = 18_000;
+    private static final int EXTENSION_INTERVAL = 12;
     private static final int FORECAST_LIMIT = 24_000;
     private int forecastWork, checkedBurn = -1, nextForecast;
     private boolean predicting, contactAhead, brakeEarly, seekAlternate;
@@ -299,6 +304,14 @@ public final class Cruise {
         return triedSuggestion;
     }
 
+    public boolean triedVisibleExit() {
+        return triedVisibleExit;
+    }
+
+    public boolean canTryVisibleHint() {
+        return canTryVisibleHint;
+    }
+
     public List<Passage> learned() {
         if (frame.result() != Replay.Result.SUCCESS) return List.of();
         return exploration == null ? List.of() : exploration.learned();
@@ -311,8 +324,11 @@ public final class Cruise {
         var p = frame.position();
         if (!early && corridor != null && corridor == suggestedLeg && corridor.active(p)
                 && !corridor.nearFrontier(p, 18)) return false;
-        int ticks = (int) min(task.limits().ticks(), (task.gear().durability() - 3L) * 20) - frame.tick();
-        return exploration.begin(map, frame, goal, remainingRockets(frame), ticks, early);
+        return exploration.begin(map, frame, goal, remainingRockets(frame), explorationTicks(), early);
+    }
+
+    private int explorationTicks() {
+        return (int) min(task.limits().ticks(), (task.gear().durability() - 3L) * 20) - frame.tick();
     }
 
     private boolean entering(Vec p) {
@@ -340,6 +356,7 @@ public final class Cruise {
     public Estimate estimate() {
         if (frame.tick() != 0) throw new IllegalStateException("estimate before launch");
         if (trialEstimate != null) return trialEstimate;
+        if (visibleEstimate != null) return visibleEstimate;
         if (!arrival.isEmpty()) return new Estimate(arrival.size(), 0, "PREFIX");
         var sky = new Terrain(task.known());
         // Only grounded starts need a floor. A synthetic floor below a descending
@@ -1104,6 +1121,19 @@ public final class Cruise {
                 if (steps >= SEARCH_LIMIT) return failed("COAST_BLOCKED", null);
             }
         }
+        // A straight hold can run into the outside wall of a bend. Turn
+        // halfway across the remaining burn, allowing for a coast on any
+        // earlier tick. Reserve the full branch cost before each extra try.
+        if (frame.boostLeft() > 1) {
+            int pivot = frame.tick() + min(CLEARANCE_TICKS, (frame.boostLeft() + 1) / 2);
+            for (int side : new int[] {1, -1}) {
+                if (steps + horizon * (BURN_SPREAD + 2) > SEARCH_LIMIT) break;
+                var entry = new Control(1, look(heading + side * PI / 4, 0), Set.of());
+                var exit = new Control(1, look(heading + side * PI / 2, 0), Set.of());
+                var next = tryBridge(new Bridge(entry, pivot, exit), horizon);
+                if (next != null) return next;
+            }
+        }
         return failed("COAST_BLOCKED", null);
     }
 
@@ -1450,6 +1480,7 @@ public final class Cruise {
     // A slow-flight improvement must not displace the original verification
     // or the turn-smoothing pass. Only this last comparison gets extra work.
     private int trialLimit(Corridor plan) {
+        if (visibleLimit != 0) return visibleLimit;
         return trialEstimate != null && plan != null && plan.tracking == COAST && !anticipate
                 ? TRIAL_LIMIT + TRIAL_LIMIT / 4 : TRIAL_LIMIT;
     }
@@ -1462,10 +1493,11 @@ public final class Cruise {
         // A passage can first become visible in flight. Keep the real command
         // clock, launch height and remaining inventory for this trial.
         Cruise pilot;
-        if (layered || route != null && (route.waypoint() || route.frontier() && frame.tick() > 0)) {
+        boolean rolling = visibleLimit != 0 && route != null && route.frontier();
+        if (rolling || layered || route != null && (route.waypoint() || route.frontier() && frame.tick() > 0)) {
             pilot = new Cruise(this, view);
             if (layered) pilot.watchPassage(TRIAL_TICKS);
-            else pilot.extending = false;
+            else pilot.extending = rolling;
         } else {
             var input = frame.tick() == 0 ? task : remainingTask(frame, remainingRockets(frame), TRIAL_TICKS);
             String order = levels.length() == 1 ? levels : levels.substring(frame.requested());
@@ -1484,7 +1516,7 @@ public final class Cruise {
                 && steps < trialLimit(route)) {
             var f = pilot.frame;
             if (layered && f.mode() == Mode.GLIDE && pilot.stalledPassage()) return null;
-            if (route != null && (route.reachedSky(view, f.position())
+            if (!rolling && route != null && (route.reachedSky(view, f.position())
                     || f.tick() - startTick >= HORIZON && pilot.corridor != null
                     && pilot.corridor.nearFrontier(f.position(), 10))) {
                 if (route.waypoint() && pilot.remainingRockets(f) <= 1) return null;
@@ -1573,6 +1605,64 @@ public final class Cruise {
                 && simulate(view, plan, false, false, 9) != null
                 && simulate(view, plan, false, true, 0) != null
                 && simulate(view, plan, false, false, BURN_SPREAD) != null;
+    }
+
+    // A reachable prefix alone is insufficient when both ends are known.
+    // Rehearse the rolling handoff through touchdown on the same snapshot.
+    // This estimate must not suppress the live check for a different floor.
+    private boolean verifiedRolling(Terrain view, Corridor plan) {
+        if (!verifiedExit(view, plan)) return false;
+        var route = plan.asFrontier();
+        // Check both onset delays, plus a full early burn. Its extra powered
+        // travel can carry the glider past a shaft just after the handoff.
+        var a = simulate(view, route, false, true, 3);
+        if (a == null) return false;
+        var b = simulate(view, route, false, false, 9);
+        if (b == null) return false;
+        var c = simulate(view, route, false, true, BURN_SPREAD);
+        if (c == null || steps > visibleLimit) return false;
+        // Include a reserve in the launch estimate for an unsampled burn
+        // that reaches the next turn with a different velocity.
+        int rockets = 1 + max(max(a.estimate.rockets, b.estimate.rockets), c.estimate.rockets);
+        if (rockets > remainingRockets(frame)) return false;
+        int ticks = max(max(a.estimate.ticks, b.estimate.ticks), c.estimate.ticks);
+        visibleEstimate = new Estimate(ticks, rockets, "PREFIX");
+        return true;
+    }
+
+    private boolean visibleExit(Terrain view, Vec goal, Corridor reverse, Corridor route) {
+        if (frame.tick() != 0 || frame.mode() != Mode.GROUND || triedVisibleExit
+                || startDistance < SeedRoute.MIN_DISTANCE || startDistance > Corridor.RANGE
+                || remainingRockets(frame) < 3
+                || !Corridor.enclosed(view, frame.position(), goal, startDistance, true, true)) return false;
+        triedVisibleExit = true;
+        layered = ascending = false;
+        // Let the departure settle before a visible target replaces the
+        // verified prefix. Use the same handoff time in trials and in flight.
+        nextExtension = 2 * EXTENSION_INTERVAL;
+        visibleLimit = min(steps, TRIAL_LIMIT) + VISIBLE_LIMIT;
+        try {
+            Corridor previous = null;
+            for (var guide : new Corridor[] {reverse, route}) {
+                if (guide == null || steps >= visibleLimit) continue;
+                var prefix = guide.prefix(view, goal);
+                if (prefix == null || prefix.samePath(previous)) continue;
+                if (verifiedRolling(view, prefix)) {
+                    corridor = prefix.asFrontier();
+                    break;
+                }
+                previous = prefix;
+            }
+            if (corridor == null && steps < visibleLimit) corridor = suggested(true);
+            if (corridor == null) {
+                canTryVisibleHint = steps < visibleLimit;
+                return false;
+            }
+            extending = lateral = true;
+            return true;
+        } finally {
+            visibleLimit = 0;
+        }
     }
 
     private double bestTurns = Double.POSITIVE_INFINITY;
@@ -1666,7 +1756,7 @@ public final class Cruise {
                 verify(view, passage, true, true);
                 if (trialEstimate == null) verify(view, passage, false, true);
                 if (trialEstimate != null) return true;
-                if (steps >= TRIAL_LIMIT) return false;
+                if (steps >= TRIAL_LIMIT) return visibleExit(view, goal, null, null);
             }
         }
         var route = Corridor.search(view, frame, goal, false, false);
@@ -1713,7 +1803,7 @@ public final class Cruise {
                 && slowTicks >= 3 * HORIZON) {
             verify(view, corridor.follow(COAST), true, true);
         }
-        return trialEstimate != null;
+        return trialEstimate != null || visibleExit(view, goal, reverse, route);
     }
 
     private boolean thrustTimedOut() {
@@ -1771,7 +1861,7 @@ public final class Cruise {
             if (passageRetried) return failed("CORRIDOR_VERTICAL_STALLED", null);
             return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_VERTICAL_BUDGET" : "CORRIDOR_VERTICAL_SEARCH", null);
         }
-        watchPassage(trialEstimate.ticks());
+        if (layered) watchPassage(trialEstimate.ticks());
         return null;
     }
 
@@ -1966,16 +2056,18 @@ public final class Cruise {
             var view = map.snapshot();
             var start = ground ? p.withY(p.y() + 2.5) : p;
             var route = Corridor.waypoint(view, start, hint.to());
-            if (route == null) {
+            if (route == null || visibleLimit != 0 && !route.openExit(view)) {
                 passageStatus = "GEOMETRY";
                 continue;
             }
             // Only a flight trial consumes the work budget that the ordinary
             // plan might need. Invalid geometry alone warrants no retry.
             triedSuggestion = true;
-            if (!verifiedExit(view, route)) {
-                passageStatus = steps >= TRIAL_LIMIT ? "BUDGET" : "FLIGHT";
-                if (steps >= TRIAL_LIMIT) return null;
+            boolean verified = visibleLimit != 0 ? verifiedRolling(view, route) : verifiedExit(view, route);
+            if (!verified) {
+                boolean exhausted = steps >= trialLimit(route);
+                passageStatus = exhausted ? "BUDGET" : "FLIGHT";
+                if (exhausted) return null;
                 continue;
             }
             passageStatus = "ACCEPTED";
@@ -2000,7 +2092,12 @@ public final class Cruise {
                 }
             } else {
                 exploration.observe(map, p);
-                early = !finalVisible && frame.mode() == Mode.GLIDE && frame.tick() % 6 == 0
+                // Seeing the landing column alone does not mean we have
+                // passed the obstruction. Never interrupt an active burn.
+                early = exploration.stalled(frame, goal) && frame.mode() == Mode.GLIDE
+                        && !recovering && !awaitingCoast() && task.target().distance(p) > CRUISE_DISTANCE
+                        && exploration.breakLoop(map, frame, goal, remainingRockets(frame), explorationTicks());
+                if (!early) early = !finalVisible && frame.mode() == Mode.GLIDE && frame.tick() % 6 == 0
                         && corridor != null && corridor.frontier() && corridor.straight() && startReturn(goal, true);
             }
         }
@@ -2010,7 +2107,7 @@ public final class Cruise {
                                                   : corridor.refresh(p, finalVisible))) return null;
         }
 
-        nextExtension = frame.tick() + 12;
+        nextExtension = frame.tick() + EXTENSION_INTERVAL;
         Corridor leg = null;
         if (!exploring()) {
             if (live && !finalVisible && remainingRockets(frame) >= 3) leg = suggested(ground);
@@ -2156,7 +2253,7 @@ public final class Cruise {
             ceiling = Double.POSITIVE_INFINITY;
         }
         if (!trial && !predicting && frame.tick() == 0 && stock(frame) && endurance == null && !wholeRoute && !layered
-                && distance > CRUISE_DISTANCE) {
+                && visibleEstimate == null && distance > CRUISE_DISTANCE) {
             // A loaded destination can be beyond the normal rolling horizon.
             // Try a complete flight first, keeping the frontier search on a miss.
             boolean longer = ground && seen && !finalVisible && distance <= 2 * Corridor.RANGE;
@@ -2201,8 +2298,12 @@ public final class Cruise {
                     ? ridge.ahead(map, task.known(), frame.position(), goal, distance, hasReserve(frame))
                     : Relief.CLEAR;
         }
+        // A low upper floor can leave less than the usual descent reserve.
+        // With two horizons of glide height and a clear turn box, let the
+        // passage trial and live guidance brake laterally through burnout.
+        double turnReserve = layered ? 2 * HORIZON * LEVEL_SINK : DESCENT_RESERVE;
         turnRoom = seen && (!Double.isFinite(ceiling)
-                || frame.position().y() - goal.y() > DESCENT_RESERVE) && hasTurnRoom(goal, 2);
+                || frame.position().y() - goal.y() > turnReserve) && hasTurnRoom(goal, 2);
         // After clearing the passage there may be ample lateral space even
         // though the roof prevents climbing to the usual descent reserve.
         wideTurn = (turnRoom || layered && seen && !following(frame.position(), distance))

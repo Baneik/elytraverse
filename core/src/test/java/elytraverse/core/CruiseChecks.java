@@ -678,8 +678,12 @@ final class CruiseChecks {
         ForwardBoostChecks.check();
         NarrowPassageChecks.check();
         CoastChecks.check();
+        CoastTurnChecks.check();
         RecoveryLandingChecks.check();
         DiversionPriorityChecks.check();
+        LayeredBrakeChecks.check();
+        VisibleExitChecks.check();
+        StalledExplorationChecks.check();
         PassageStudy.check();
         ApproachStudy.check();
         onset();

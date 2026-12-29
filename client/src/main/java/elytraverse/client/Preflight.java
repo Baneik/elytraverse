@@ -62,9 +62,10 @@ public record Preflight(
             List<Cruise.Passage> hints) {
         long start = System.nanoTime();
         var result = attempt(view, input, order, floor, hints, start);
-        // A plausible detour may still consume too much fuel or search work.
-        // Give ordinary planning its original budget and an independent pilot.
+        // Restore the ordinary budget after an expensive hint, unless a
+        // failed visible exit already exhausted the ordinary routes first.
         if (input.start().mode() == Scenario.Mode.GROUND && result.pilot().triedSuggestion()
+                && !(result.pilot().triedVisibleExit() && result.decision().command() == null)
                 && !result.status().equals("PREFIX"))
             return attempt(view, input, order, floor, List.of(), start);
         return result;

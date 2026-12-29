@@ -1,0 +1,67 @@
+package elytraverse.core;
+
+import static elytraverse.core.Terrain.*;
+
+/** A slow glider in a bend with the full range of burnout times still possible. */
+final class CoastTurnChecks {
+    private static final Scenario TASK = Scenario.parseTask("""
+            flight 1
+            known -64 0 -64 64 128 64
+            start GLIDE 0.5 71.53 0.5 0 0.275 0.54 0 0
+            gear 428 6 11
+            target pad 0.5 42 56.5 0.6 0
+            limits 500 6 0.35 0.2
+            """);
+    private static final Block WALL = new Block(Shape.SOLID, "");
+
+    // The first chamber ends at z=16. Turning immediately toward the
+    // side exit hits the near corner, while a diagonal hits the far wall.
+    private static Block bend(Cell c, int side) {
+        int x = c.x() * side;
+        return x >= 0 && (x < 6 || c.z() >= 5) && c.z() >= 0 && c.z() < 16
+                && c.y() >= 64 && c.y() < 75 ? Block.AIR : WALL;
+    }
+
+    private static void coast(int side, int burn) {
+        var map = new Terrain(TASK.known(), c -> bend(c, side));
+        var pilot = new Cruise(TASK, map, 1);
+        int tick = 0;
+        while (pilot.awaitingCoast()) {
+            var before = pilot.frame();
+            var d = tick == 0 ? pilot.waitForCoast() : pilot.decideLive(false, false);
+            var command = d.command();
+            if (++tick > 11 || !d.status().equals("COAST_WAIT") || d.work() > 1800
+                    || command == null || !command.actions().isEmpty())
+                throw new AssertionError("coast " + side + " " + burn + " " + tick + " " + d);
+            var step = Physics.glide(before.velocity(), command.look(), tick <= burn);
+            var next = pilot.observeLive(step.velocity());
+            if (!next.position().equals(before.position().add(step.move()))
+                    || !next.velocity().equals(step.velocity()) || next.requested() != 0
+                    || next.mode() != Scenario.Mode.GLIDE || next.result() != Replay.Result.RUNNING)
+                throw new AssertionError("turn drift " + next);
+        }
+        if (tick != Math.min(11, burn + 1)) throw new AssertionError("wrong burnout " + tick);
+    }
+
+    static void check() {
+        for (int side : new int[] {1, -1})
+            for (int burn = 0; burn <= 11; burn++) coast(side, burn);
+
+        // Even when an early burnout would miss the obstacle, the next
+        // command must recheck the long burn through the entire turn.
+        for (var hazard : new Block[] {Block.UNKNOWN, new Block(Shape.DANGER, "")}) {
+            var changed = new boolean[1];
+            var map = new Terrain(TASK.known(), c -> changed[0] && c.x() >= 18 ? hazard : bend(c, 1));
+            var pilot = new Cruise(TASK, map, 1);
+            var first = pilot.waitForCoast().command();
+            pilot.observeLive(Physics.glide(TASK.start().velocity(), first.look(), true).velocity());
+            changed[0] = true;
+            if (pilot.waitForCoast().command() != null)
+                throw new AssertionError("stale turn into " + hazard);
+        }
+    }
+
+    public static void main(String[] args) {
+        check();
+    }
+}
