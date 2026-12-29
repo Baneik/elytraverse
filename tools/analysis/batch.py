@@ -8,6 +8,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from landing import on_target, pad_center
 from summarize import horizontal, summarize
 
 
@@ -27,11 +28,11 @@ def evidence(events, row, sites, previous=None):
     center = dict(x=goal["x"] + .5, y=goal["y"], z=goal["z"] + .5)
     landing, radius = center, .6
     flags = set()
-    touching = walking = False
+    touching = walking = contact = False
     settled = turns = overhead = switches = 0
     near, initial, final, target = None, None, None, None
     ticks = actions = 0
-    last_move = None
+    last_move = last_sample = None
     motion = dict(boost_turns_150=0, coast_turns_150=0,
                   boost_reversals_150=0, coast_reversals_150=0, approach_boost_reversals_150=0,
                   dive_switches=0, cruise_pitch_travel=0.)
@@ -43,6 +44,15 @@ def evidence(events, row, sites, previous=None):
             target = e["goal"]
         elif e["event"] == "final":
             final = e["actual"]
+        elif e["event"] == "contact":
+            # Survey.freeze uses these impact limits for both normal and alternate landings.
+            impact = e.get("estimate")
+            if not impact or not all(k in impact for k in "xyz"):
+                flags.add("MISSING_SAMPLE")
+            elif not (math.hypot(impact["x"], impact["z"]) <= .35
+                      and math.isfinite(impact["y"]) and -impact["y"] <= .2):
+                flags.add("HARD_LANDING")
+            contact = True
         elif e["event"] == "nearby":
             if e["requested"] != center:
                 flags.add("WRONG_INPUT")
@@ -51,8 +61,7 @@ def evidence(events, row, sites, previous=None):
             if previous and (not target or target["center"] != landing or target["radius"] != radius):
                 flags.add("WRONG_INPUT")
         elif e["event"] == "diversion" and e["status"] == "VERIFIED":
-            pad = e["site"]["support"]
-            landing = dict(x=pad["x"] + .5, y=pad["y"] + 1, z=pad["z"] + .5)
+            landing = pad_center(e["site"]["support"])
             radius = .16
             row["prefix_actions"] = actions
         elif e.get("evidence"):
@@ -66,8 +75,11 @@ def evidence(events, row, sites, previous=None):
             ticks += 1
             actions += e["command"] is not None
             b, a = e["before"], e["actual"]
-            if e["tick"] != ticks or a["playerTick"] != b["playerTick"] + 1:
+            if (e["tick"] != ticks or a["playerTick"] != b["playerTick"] + 1
+                    or last_sample and b["playerTick"] != last_sample["playerTick"]):
                 flags.add("TICK_GAP")
+                settled = 0
+            last_sample = a
             if a["health"] < b["health"]:
                 flags.add("DAMAGE")
             if a["horizontalCollision"]:
@@ -101,9 +113,7 @@ def evidence(events, row, sites, previous=None):
                 last_move = None
             touching |= a["grounded"] and not b["grounded"]
             if touching:
-                # The game can omit a collision-clipped displacement of squared length <= 1e-7.
-                gap = a["p"]["y"] - landing["y"]
-                if horizontal(a["p"], landing) > radius or not (gap >= -1e-6 and gap * gap <= 1e-7):
+                if not on_target(a["p"], landing, radius):
                     flags.add("OFF_TARGET")
                 stable = a["grounded"] and not a["gliding"] and math.hypot(a["v"]["x"], a["v"]["z"]) < .1
                 settled = settled + 1 if stable else 0
@@ -126,6 +136,15 @@ def evidence(events, row, sites, previous=None):
             flags.add("DAMAGE")
         if initial["count"] - final["count"] != row["requests"]:
             flags.add("INVENTORY")
+        if row["reason"] in {"SUCCESS", "DIVERTED", "ARRIVED"}:
+            if not contact or not last_sample:
+                flags.add("MISSING_SAMPLE")
+            if not on_target(final["p"], landing, radius):
+                flags.add("OFF_TARGET")
+            # Closing the session can change equipment and camera, but cannot advance physics.
+            if last_sample and any(final.get(k) != last_sample[k]
+                                   for k in ("playerTick", "p", "v", "grounded", "gliding")):
+                flags.add("FINAL_MISMATCH")
         if row["reason"] == "REDIRECTED":
             row["last"] = final
         elif not final["grounded"] and not row["paused"]:

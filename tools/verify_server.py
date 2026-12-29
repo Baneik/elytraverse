@@ -15,6 +15,11 @@ import subprocess
 import threading
 import time
 
+if __package__:
+    from .analysis.landing import on_target, pad_center
+else:
+    from analysis.landing import on_target, pad_center
+
 ROOT = Path(__file__).resolve().parents[1]
 FABRIC = ROOT / "platforms/fabric"
 TARGETS = sorted(p.name[3:] for p in FABRIC.glob("mc-*") if (p / "build.gradle").is_file())
@@ -306,6 +311,20 @@ def restored(inventory, equipment):
             and 'id: "minecraft:elytra"' not in equipment)
 
 
+def at_diversion(name, summary, server_pos, player_pos):
+    # Agreement between peers alone cannot establish that the chosen pad was reached.
+    if name == "nearby-exit":
+        center = summary.get("nearby", {}).get("selected")
+    else:
+        diversion = summary.get("diversion", {})
+        support = (diversion.get("site") or {}).get("support")
+        if diversion.get("status") != "VERIFIED" or not support:
+            return False
+        center = pad_center(support)
+    return (center is not None and on_target(dict(zip("xyz", server_pos)), center, .16)
+            and on_target(player_pos, center, .16))
+
+
 def server_sample(server):
     if server.mc == "1.21.1":
         # Armor and offhand were stored in Inventory before the equipment component.
@@ -426,6 +445,9 @@ def run(server, client, game, cases, args):
         else:
             sample = server_sample(server)
         pos, hp, grounded, inventory, equipment = sample
+        if name.startswith("divert") or name == "nearby-exit":
+            if not at_diversion(name, summary, pos, p["p"]):
+                errors.append(name + ": missed diversion pad")
         if result["reason"] == "SUCCESS" and name not in ("redirect", "resume"):
             goal = trial["goal"]
             if (math.hypot(pos[0] - goal["x"] - .5, pos[2] - goal["z"] - .5) > .6
@@ -438,7 +460,7 @@ def run(server, client, game, cases, args):
             remaining -= first["ignitions"]
             if (summary.get("resume", {}).get("previous") != previous
                     or first["plan"]["targetKnown"] or first["reason"] != "REDIRECTED"
-                    or "nearby" not in summary or math.dist(pos, [.5, -60, 384.5]) > 2.17):
+                    or math.dist(pos, [.5, -60, 384.5]) > 2.17):
                 errors.append(name + ": missed nearby pad")
         if name in ("redirect", "resume"):
             previous = wait(game / f"{i}.air", 1)["run"]
@@ -469,6 +491,7 @@ def run(server, client, game, cases, args):
             saved_pos, saved_hp, standing, bag, gear = server_sample(server)
             print("Rejoined", last["p"], "stock", rejoined["stock"], flush=True)
             if (not last["grounded"] or last["gliding"] or last["health"] != hp
+                    or not at_diversion(name, summary, saved_pos, last["p"])
                     or last["wings"] != p["wings"] or rejoined["stock"] != remaining
                     or math.dist(pos, [last["p"][k] for k in "xyz"]) > .005
                     or math.dist(pos, saved_pos) > .005 or saved_hp != hp or not standing

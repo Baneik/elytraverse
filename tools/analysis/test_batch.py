@@ -98,19 +98,45 @@ class BatchTest(unittest.TestCase):
                      count=31, health=20, horizontalCollision=False, v=dict(x=0, z=0))
         records = [dict(event="begin", initial=initial, mod="test"),
                    dict(event="target", goal=dict(center=final["p"], radius=.6)),
-                   dict(event="final", actual=final)]
+                   dict(event="contact", estimate=dict(x=.35, y=-.2, z=0))]
         for i in range(ticks):
             records.append(dict(event="tick", tick=i + 1, command={},
                                 before=dict(final, playerTick=i, grounded=i > 0),
                                 actual=dict(final, playerTick=i + 1)))
+        records.append(dict(event="final", actual=dict(final, playerTick=ticks)))
         return row, records
+
+    def test_landing_cannot_span_a_player_tick_gap(self):
+        row, records = self.landing("SUCCESS", 21)
+        for event in records[-11:-1]:
+            for key in ("before", "actual"):
+                event[key]["playerTick"] += 100
+        records[-1]["actual"]["playerTick"] += 100
+        self.assertEqual(batch.evidence(records, row, self.sites["sites"]), {"TICK_GAP", "UNCONFIRMED"})
+        self.assertEqual(row["actual_stable"], 10)
+
+    def test_final_position_must_match_the_last_sample_and_target(self):
+        row, records = self.landing("SUCCESS", 20)
+        final = records[-1]["actual"]
+        for x, flags in [(.5, set()), (.51, {"FINAL_MISMATCH"}), (25.5, {"FINAL_MISMATCH", "OFF_TARGET"})]:
+            records[-1]["actual"] = dict(final, p=dict(final["p"], x=x))
+            self.assertEqual(batch.evidence(records, row, self.sites["sites"]), flags)
+
+    def test_contact_requires_a_safe_impact_estimate(self):
+        row, records = self.landing("SUCCESS", 20)
+        for x, y, z, valid in [(.35, -.2, 0, True), (.3, -.1, .2, False), (0, -7, 0, False)]:
+            records[2]["estimate"] = dict(x=x, y=y, z=z)
+            self.assertEqual(batch.evidence(records, row, self.sites["sites"]),
+                             set() if valid else {"HARD_LANDING"})
+        del records[2]
+        self.assertEqual(batch.evidence(records, row, self.sites["sites"]), {"MISSING_SAMPLE"})
 
     def test_arrival_requires_ground_and_a_held_direction(self):
         row, records = self.landing("ARRIVED", 1)
-        actual = records[-1]["actual"]
         for forward, back, glide, valid in [(False, False, False, False), (True, True, False, False),
                                              (True, False, True, False), (True, False, False, True)]:
-            actual.update(forward=forward, back=back, gliding=glide)
+            for event in records[-2:]:
+                event["actual"].update(forward=forward, back=back, gliding=glide)
             self.assertEqual(batch.evidence(records, row, self.sites["sites"]),
                              set() if valid else {"UNCONFIRMED"})
         row["reason"] = "SUCCESS"
@@ -127,11 +153,9 @@ class BatchTest(unittest.TestCase):
     def test_false_success(self):
         row, records = self.landing("SUCCESS", 20)
         self.assertEqual(batch.evidence(records, row, self.sites["sites"]), set())
-        records[-1]["actual"]["health"] = 18
-        records[-1]["actual"]["p"] = dict(x=.5, y=65, z=64.5)
-        records[-1]["actual"]["grounded"] = False
+        records[-2]["actual"].update(health=18, p=dict(x=.5, y=65, z=64.5), grounded=False)
         self.assertEqual(batch.evidence(records, row, self.sites["sites"]),
-                         {"UNCONFIRMED", "DAMAGE", "OFF_TARGET"})
+                         {"UNCONFIRMED", "DAMAGE", "OFF_TARGET", "FINAL_MISMATCH"})
 
     def test_diversion_requires_its_own_support_and_pause(self):
         row, records = self.landing("DIVERTED", 20)
@@ -145,7 +169,8 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(batch.evidence(records, row, self.sites["sites"]), set())
         self.assertEqual(row["prefix_actions"], 0)
         row["paused"] = False
-        records[-1]["actual"]["p"]["x"] = 4.67
+        for event in records[-2:]:
+            event["actual"]["p"]["x"] = 4.67
         self.assertEqual(batch.evidence(records, row, self.sites["sites"]), {"OFF_TARGET", "NO_PAUSE"})
 
     def test_nearby_leg_keeps_the_original_goal_and_budget(self):
@@ -162,7 +187,8 @@ class BatchTest(unittest.TestCase):
         row["rockets"] = 32
         self.assertEqual(batch.evidence(events, row, self.sites["sites"], previous), {"WRONG_RESUME"})
         row["rockets"] = 30
-        events[-1]["actual"]["p"] = goal
+        for event in events[-2:]:
+            event["actual"]["p"] = goal
         self.assertEqual(batch.evidence(events, row, self.sites["sites"], previous), {"OFF_TARGET"})
 
     def test_batch_links_a_nearby_diversion_to_its_departure(self):
@@ -182,12 +208,12 @@ class BatchTest(unittest.TestCase):
         selected = dict(goal, z=62.5)
         second = [dict(start, initial=handoff), dict(event="resume", previous="first"),
                   dict(target, priorRequests=0, goal=dict(center=selected, radius=.16)),
-                  dict(event="nearby", requested=goal, selected=selected, trigger="TARGET_SUPPORT")]
-        for tick in events[3:]:
+                  dict(event="nearby", requested=goal, selected=selected, trigger="TARGET_SUPPORT"), events[2]]
+        for tick in events[3:-1]:
             tick.update(stable=tick["tick"], fault=None, positionError=0, physics=None)
             tick["actual"]["p"] = selected
             second.append(tick)
-        second[4]["command"] = dict(actions=["IGNITE"])
+        second[5]["command"] = dict(actions=["IGNITE"])
         second.extend([dict(event="final", actual=second[-1]["actual"]), dict(event="end", reason="DIVERTED")])
         write("second", second)
         self.assertEqual(batch.analyze(self.root, case)["outcome"], "MISSING")
@@ -233,7 +259,7 @@ class BatchTest(unittest.TestCase):
     def test_cruise_pitch_travel_handles_intermediate_pitch(self):
         row, records = self.landing("INTERRUPTED", 4)
         pitches = (-9, 0, 45, 30, 0)
-        for i, event in enumerate(records[3:]):
+        for i, event in enumerate(records[3:-1]):
             event["physics"] = dict(inferred="COAST")
             for offset, key in enumerate(("before", "actual")):
                 event[key].update(gliding=True, grounded=False, p=dict(x=.5, y=70, z=i+offset),
