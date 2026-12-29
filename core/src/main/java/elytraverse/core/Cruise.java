@@ -27,6 +27,9 @@ public final class Cruise {
     private Launch.Exit exit;
     private Corridor corridor;
     private boolean extending, ascending;
+    private boolean layered, passageRetried;
+    private int passageDeadline, lastAdvance;
+    private double bestRemaining = Double.POSITIVE_INFINITY;
     private int nextExtension;
     private Estimate trialEstimate;
     private boolean trial, smooth, correcting;
@@ -102,8 +105,9 @@ public final class Cruise {
     private static final int ENDURANCE = -3;
     private static final int HOLD = -4;
     private static final int EXIT = -5;
+    private static final int POWERED_ARC = -6;
     // Four short deviations relative to the moving corridor bearing.
-    private static final int ADJUST = -6;
+    private static final int ADJUST = -7;
     private static final int ADJUSTMENTS = 4;
     private static final int VERTICAL_LEAD = 4;
     static final double BRAKING_TICKS = 4.1;
@@ -161,6 +165,7 @@ public final class Cruise {
         endurance = null;
         startDistance = source.startDistance;
         frame = source.frame;
+        ignitionHoldUntil = source.ignitionHoldUntil;
         current = new Next(source.current.world.fork(view), frame, null);
         if (source.corridor != null) corridor = source.corridor.copy();
         extending = source.extending;
@@ -174,6 +179,7 @@ public final class Cruise {
         anticipate = source.anticipate;
         correcting = source.correcting;
         ascending = source.ascending;
+        layered = source.layered;
         brakeEarly = source.brakeEarly;
         predicting = true;
     }
@@ -222,10 +228,16 @@ public final class Cruise {
     }
 
     private boolean following(Vec p, double distance) {
-        // The player can be directly underneath the pad, with a whole
-        // detour still ahead before the landing column can be entered.
-        return corridor != null && (distance > 9 || ascending && p.y() < task.target().center().y())
+        // Crossing the destination's X/Z projection on another floor
+        // must not release the guide before the actual entrance.
+        return corridor != null && (distance > 9 || ascending && p.y() < task.target().center().y()
+                || entering(p))
                 && corridor.active(p);
+    }
+
+    private boolean entering(Vec p) {
+        return layered && corridor != null && (corridor.approachingEntrance(p)
+                || p.y() - task.target().center().y() > 15 && corridor.remaining(p) > 9);
     }
 
     public Vec corridorAim() {
@@ -362,6 +374,22 @@ public final class Cruise {
         return (remaining - 1) * minimumBurn(f.requested()) >= cost ? rise : 0;
     }
 
+    private static Physics.Look poweredArc(Replay.Frame f, Vec delta) {
+        // A near-zero braking vector can reverse every tick. Bias the bearing
+        // to the side we are already passing on, fading back to direct flight
+        // as the remaining powered travel shrinks.
+        var v = f.velocity();
+        double reach = min(f.boostLeft() + 8, 2 * APPROACH_RADIUS);
+        double arc = PI * .85 * max(0, 1 - delta.horizontal() / reach);
+        double turn = delta.x() * v.z() - delta.z() * v.x();
+        double yaw = bearing(delta) - copySign(arc, turn);
+        // boostLeft is an upper bound. Ease the height reference down during
+        // the uncertain tail, retaining a glide reserve even on late burnout.
+        double height = DESCENT_RESERVE + .5 * min(BURN_SPREAD, f.boostLeft());
+        double pitch = clamp(10 * (-delta.y() + POWER_LEAD * v.y() - height), -60, 60);
+        return steer(f.look(), look(yaw, pitch));
+    }
+
     private Control guide(Replay.Frame f, Power power, int alternative, double climbPitch,
             Relief profile) {
         int correction = ADJUST - alternative;
@@ -377,6 +405,11 @@ public final class Cruise {
         var v = f.velocity();
         var g = task.target().center();
         var delta = g.add(p.scale(-1));
+        if (alternative == POWERED_ARC) {
+            if (f.boostLeft() > 0 && f.mode() == Mode.GLIDE)
+                return new Control(1, poweredArc(f, delta), Set.of());
+            alternative = 0;
+        }
         double d = delta.horizontal(), h = -delta.y(), s = v.horizontal();
         // Reversing the heading leaves about 0.792 of horizontal momentum
         // each tick. Aim from the approximate braking endpoint, not the feet.
@@ -435,7 +468,7 @@ public final class Cruise {
             // position further to damp the lateral velocity on entry.
             double damping = anticipate ? leadTime : f.boostLeft() > 0 ? 1 : GLIDE_LEAD;
             yaw = bearing(offset.add(v.scale(-damping)));
-            boost = (d > 15 || ascending && h < 0)
+            boost = (d > 15 || ascending && h < 0 || entering(p))
                     && (s < BOOST_SPEED && offset.y() > -3 || offset.y() - v.y() * 4 > 2.5);
         }
         // A full impulse can run past the pad. If the estimated glide outlasts
@@ -1080,25 +1113,33 @@ public final class Cruise {
     private Trial simulate(Terrain view, Corridor route, boolean limitTurns, boolean early, int offset) {
         int coast = 0;
         double turns = 0;
-        // A rolling flight can discover a different floor only on approach.
-        // Start those trials from the measured glide, with only unused rockets.
-        var input = frame.tick() == 0 ? task : remainingTask(frame, remainingRockets(frame), TRIAL_TICKS);
-        String order = levels.length() == 1 ? levels : levels.substring(frame.requested());
-        var pilot = new Cruise(input, view, order, order.length(), null);
+        // A passage can first become visible in flight. Keep the real command
+        // clock, launch height and remaining inventory for this trial.
+        Cruise pilot;
+        if (layered) {
+            pilot = new Cruise(this, view);
+            pilot.watchPassage(TRIAL_TICKS);
+        } else {
+            var input = frame.tick() == 0 ? task : remainingTask(frame, remainingRockets(frame), TRIAL_TICKS);
+            String order = levels.length() == 1 ? levels : levels.substring(frame.requested());
+            pilot = new Cruise(input, view, order, order.length(), null);
+        }
+        int startTick = pilot.frame.tick(), spent = pilot.frame.requested();
         pilot.trial = true;
         pilot.ascending = ascending;
         pilot.smooth = limitTurns;
         pilot.anticipate = anticipate;
         pilot.correcting = correcting;
-        if (route != null) pilot.corridor = route.copy();
+        pilot.corridor = route == null ? null : route.copy();
         Vec lastAim = null;
         boolean slow = false;
-        while (pilot.frame.result() == Replay.Result.RUNNING && pilot.frame.tick() < TRIAL_TICKS
+        while (pilot.frame.result() == Replay.Result.RUNNING && pilot.frame.tick() - startTick < TRIAL_TICKS
                 && steps < trialLimit(route)) {
             var f = pilot.frame;
+            if (layered && f.mode() == Mode.GLIDE && pilot.stalledPassage()) return null;
             if (route != null && (route.reachedSky(view, f.position())
-                    || f.tick() >= HORIZON && route.nearFrontier(f.position(), 10)))
-                return new Trial(new Estimate(f.tick(), f.requested(), "PREFIX"), turns, coast);
+                    || f.tick() - startTick >= HORIZON && route.nearFrontier(f.position(), 10)))
+                return new Trial(new Estimate(f.tick() - startTick, f.requested() - spent, "PREFIX"), turns, coast);
             var decision = pilot.decide(false);
             // Per-decision limits must match live flight even on a cache hit.
             steps += decision.work() - pilot.reused;
@@ -1126,11 +1167,13 @@ public final class Cruise {
             }
             // connect verified the entire unpowered suffix against this view.
             if (!pilot.arrival.isEmpty())
-                return new Trial(new Estimate(pilot.arrivalTick + pilot.arrival.size(), f.requested(), "PREFIX"), turns, coast);
+                return new Trial(new Estimate(pilot.arrivalTick - startTick + pilot.arrival.size(),
+                        f.requested() - spent, "PREFIX"), turns, coast);
             pilot.sample(early, offset);
         }
         return pilot.frame.result() == Replay.Result.SUCCESS
-                ? new Trial(new Estimate(pilot.frame.tick(), pilot.frame.requested(), "PREFIX"), turns, coast) : null;
+                ? new Trial(new Estimate(pilot.frame.tick() - startTick, pilot.frame.requested() - spent,
+                        "PREFIX"), turns, coast) : null;
     }
 
     private void sample(boolean early, int offset) {
@@ -1213,7 +1256,7 @@ public final class Cruise {
         // cover the rest once for a route rescued by another controller.
         boolean lastClimb = ascending && remainingRockets(frame) == 1;
         boolean retry = trialEstimate == null && plan != null && plan.tracking != NORMAL;
-        if ((checkMiddle || ascending || retry) && stock(frame)) {
+        if ((checkMiddle || ascending || layered || retry) && stock(frame)) {
             int extra = lastClimb ? 2 * BURN_SPREAD : retry ? BURN_SPREAD + 1 : 2;
             for (int i = 0; i < extra; i++) {
                 boolean early = i % 2 == 0;
@@ -1267,6 +1310,15 @@ public final class Cruise {
     private boolean preflight(Vec goal) {
         var view = map.snapshot();
         stalledTrial = false;
+        if (layered) {
+            var passage = Corridor.detour(view, frame, goal);
+            if (passage != null) {
+                verify(view, passage, true, true);
+                if (trialEstimate == null) verify(view, passage, false, true);
+                if (trialEstimate != null) return true;
+                if (steps >= TRIAL_LIMIT) return false;
+            }
+        }
         var route = Corridor.search(view, frame, goal, false, false);
         boolean direct = route != null && route.straight();
         if (direct && verify(view, null, false)) return true;
@@ -1318,6 +1370,61 @@ public final class Cruise {
         return lateTicks > 0 && lateTicks + Plan.DELAY - 1 >= MAX_ONSET_DELAY;
     }
 
+    private void watchPassage(int ticks) {
+        bestRemaining = Double.POSITIVE_INFINITY;
+        lastAdvance = frame.tick();
+        passageDeadline = min(task.limits().ticks(), frame.tick() + ticks + 2 * HORIZON);
+    }
+
+    // After early loss of thrust, the next command can ignite on the
+    // last tick of the hold. Recheck the passage before that command.
+    private boolean passageReady() {
+        return !awaitingCoast() || canIgnite(frame);
+    }
+
+    // Follow progress through the entrance, not the bearing to the pad: the
+    // first leg of a switchback often points away from the destination.
+    private boolean stalledPassage() {
+        if (frame.tick() > passageDeadline) return passageReady();
+        if (corridor == null) return false;
+        double left = corridor.remaining(frame.position());
+        if (left <= bestRemaining - 1) {
+            bestRemaining = left;
+            lastAdvance = frame.tick();
+        }
+        // Climbing out through an offset opening can require a full burn
+        // to turn and gain altitude before advancing along the guide.
+        int window = (ascending ? 3 : 2) * HORIZON;
+        return left > APPROACH_RADIUS && frame.tick() - lastAdvance >= window && passageReady();
+    }
+
+    private Decision checkPassage(Vec goal) {
+        if (layered) {
+            boolean stalled = stalledPassage();
+            if (!stalled && (!passageReady() || corridor == null || !corridor.blocked(map, frame.position())))
+                return null;
+            // A new obstruction or an unsampled burn can invalidate the
+            // selected entrance. Allow one new proof, never a loop of retries.
+            if (passageRetried) return failed("CORRIDOR_VERTICAL_STALLED", null);
+            passageRetried = true;
+            trialEstimate = null;
+            bestTurns = Double.POSITIVE_INFINITY;
+            smooth = correcting = anticipate = false;
+        }
+        layered = true;
+        ascending = goal.y() > frame.position().y();
+        extending = false;
+        corridor = null;
+        ceiling = Double.POSITIVE_INFINITY;
+        if (!preflight(goal)) {
+            layered = false;
+            if (passageRetried) return failed("CORRIDOR_VERTICAL_STALLED", null);
+            return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_VERTICAL_BUDGET" : "CORRIDOR_VERTICAL_SEARCH", null);
+        }
+        watchPassage(trialEstimate.ticks());
+        return null;
+    }
+
     public Decision decide(boolean preview) {
         return decide(preview, false);
     }
@@ -1329,6 +1436,12 @@ public final class Cruise {
     private enum Outlook { LANDING, BLOCKED, SLIDING, BUDGET, UNCERTAIN }
 
     private void rejoin(Corridor route) {
+        if (layered) {
+            // A replacement forecast and an obstruction share one retry.
+            // Repeated changes of guide must never renew the clock.
+            passageRetried = true;
+            watchPassage(TRIAL_TICKS);
+        }
         corridor = route;
         extending = anticipate = correcting = false;
         smooth = true;
@@ -1344,6 +1457,7 @@ public final class Cruise {
         int limit = !powered ? FORECAST_LIMIT / 2 : route == null ? FORECAST_LIMIT * 2 : FORECAST_LIMIT;
         int horizon = powered ? TRIAL_TICKS : 3 * HORIZON;
         while (pilot.frame.tick() - frame.tick() < horizon && forecastWork < limit) {
+            if (layered && route != null && pilot.stalledPassage()) return Outlook.BLOCKED;
             var d = pilot.select(false, false);
             forecastWork += d.work() - pilot.reused;
             pilot.reused = 0;
@@ -1425,6 +1539,7 @@ public final class Cruise {
                     return d;
                 }
             }
+            if (layered && passageRetried) return failed("CORRIDOR_VERTICAL_STALLED", null);
             int spent = forecastWork;
             forecastWork = 0;
             boolean verified = forecast(view, guide, null, true, true, 0) == Outlook.LANDING
@@ -1529,6 +1644,15 @@ public final class Cruise {
         }
         double distance = task.target().distance(frame.position());
         boolean finalVisible = seen && distance <= Corridor.RANGE;
+        if (!trial && !predicting && !wholeRoute && endurance == null && arrival.isEmpty()
+                && (ground || frame.mode() == Mode.GLIDE)) {
+            if (layered || finalVisible && trialEstimate == null && exit == null && passageReady()
+                    && (corridor == null || extending) && (frame.tick() == 0 || distance <= CRUISE_DISTANCE)
+                    && Corridor.separated(map, frame.position(), goal)) {
+                var refusal = checkPassage(goal);
+                if (refusal != null) return refusal;
+            }
+        }
         // A locally clear glide can converge on the underside of a platform.
         // Verify an ascent to the actual landing level before spending altitude.
         if (!trial && !predicting && !wholeRoute && endurance == null && seen && distance <= CRUISE_DISTANCE
@@ -1541,7 +1665,7 @@ public final class Cruise {
             extending = false;
             ceiling = Double.POSITIVE_INFINITY;
         }
-        if (!trial && !predicting && frame.tick() == 0 && stock(frame) && endurance == null && !wholeRoute
+        if (!trial && !predicting && frame.tick() == 0 && stock(frame) && endurance == null && !wholeRoute && !layered
                 && distance > CRUISE_DISTANCE) {
             // A loaded destination can be beyond the normal rolling horizon.
             // Try a complete flight first, keeping the frontier search on a miss.
@@ -1651,14 +1775,19 @@ public final class Cruise {
         var retries = new ArrayList<Integer>();
         int longest = 0;
         int adjust = corridor != null && (correcting || corridor.tracking == CLOSE) && !conserve && canCorrect() ? ADJUSTMENTS : 0;
-        // Try the guide first, then its neighbors, then the original fan.
+        // The wider turn competes only in open, short flights after ignition.
+        // Check every burnout branch before preferring it to the usual guide.
+        boolean arc = frame.mode() == Mode.GLIDE && frame.boostLeft() > 0
+                && startDistance <= CRUISE_DISTANCE && seen && arrival.isEmpty()
+                && !layered && corridor == null && !Double.isFinite(ceiling) && endurance == null;
         int last = correctionsOnly ? adjust : adjust + directions;
-        for (int j = correctionsOnly ? 1 : 0; j <= last + retries.size(); j++) {
+        for (int j = correctionsOnly ? 1 : arc ? -1 : 0; j <= last + retries.size(); j++) {
             int i = max(0, j - adjust);
             // With no reserve there are no ignition retries. Otherwise keep
             // refinement last so it cannot displace a powered escape.
             int alt;
-            if (j > 0 && j <= adjust) alt = ADJUST - j + 1;
+            if (j < 0) alt = POWERED_ARC;
+            else if (j > 0 && j <= adjust) alt = ADJUST - j + 1;
             else if (conserve) alt = glideDirection(i, levelFirst);
             else if (i < DIRECTIONS) alt = i;
             else if (i < directions) alt = i - DIRECTIONS;
@@ -1771,6 +1900,8 @@ public final class Cruise {
                     // The other power option would require ignition.
                     break;
                 }
+                // Keep failure diagnostics and refinement tied to the direct guide.
+                if (alt == POWERED_ARC) break;
                 // Every direction uses the same unsteered jump. A later rejection
                 // belongs to the sampled continuation, not to the jump itself.
                 if (ground && fault.tick() == frame.tick() + 1)

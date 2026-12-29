@@ -614,6 +614,8 @@ final class CruiseChecks {
         brakingReserve(2.6, 1);
         partialRoof();
         CloseStudy.check();
+        ShortApproachChecks.check();
+        VerticalApproachChecks.check();
         caveExit(150, 1);
         caveExit(300, 2);
         bentExit(1);

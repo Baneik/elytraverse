@@ -9,7 +9,7 @@ final class Corridor {
     static final int RANGE = 224;
     private static final int LOOK = 7;
     private final List<Vec> path;
-    private enum End { LANDING, FRONTIER, SKY }
+    private enum End { LANDING, DETOUR, FRONTIER, SKY }
     private final End end;
     enum Tracking { NORMAL, CLOSE, COAST }
     final Tracking tracking;
@@ -76,8 +76,12 @@ final class Corridor {
         return other != null && path.equals(other.path);
     }
 
+    private boolean landing() {
+        return end == End.LANDING || end == End.DETOUR;
+    }
+
     boolean sameReach(Vec previous, Vec next) {
-        return end == End.LANDING && previous != null && next != null
+        return landing() && previous != null && next != null
                 && Guidance.dist(previous, next) < LOOK;
     }
 
@@ -93,7 +97,7 @@ final class Corridor {
     }
 
     boolean retreats(Vec p, Vec goal) {
-        return end == End.LANDING && length(ahead(p, false).add(goal.scale(-1))) > length(p.add(goal.scale(-1)));
+        return landing() && length(ahead(p, false).add(goal.scale(-1))) > length(p.add(goal.scale(-1)));
     }
 
     boolean refresh(Vec p, boolean finalVisible) {
@@ -105,7 +109,7 @@ final class Corridor {
     // already crossed frontier, including during the resource estimate.
     boolean active(Vec p) {
         if (end == End.SKY) return p.y() <= path.getLast().y() - 6;
-        if (end == End.LANDING) return true;
+        if (landing()) return true;
         var start = path.getFirst();
         var end = path.getLast();
         return end.add(p.scale(-1)).horizontal() > 9
@@ -157,9 +161,9 @@ final class Corridor {
         return ahead(p, observed, LOOK);
     }
 
-    // Project onto the remaining polyline, then follow it by arc length. Only
-    // the observed position may retire a segment. Forecast branches share it.
-    private Vec ahead(Vec p, boolean observed, double lead) {
+    private record Projection(int segment, double fraction) {}
+
+    private Projection project(Vec p) {
         int best = first;
         double fraction = 0, error = Double.POSITIVE_INFINITY;
         for (int i = first; i + 1 < path.size(); i++) {
@@ -173,6 +177,53 @@ final class Corridor {
                 error = miss;
             }
         }
+        return new Projection(best, fraction);
+    }
+
+    double remaining(Vec p) {
+        var at = project(p);
+        double distance = 0;
+        for (int i = at.segment; i + 1 < path.size(); i++) {
+            double len = length(path.get(i + 1).add(path.get(i).scale(-1)));
+            distance += i == at.segment ? len * (1 - at.fraction) : len;
+        }
+        return distance;
+    }
+
+    boolean approachingEntrance(Vec p) {
+        return end == End.DETOUR && remaining(p) > LOOK + 2;
+    }
+
+    // Check only original air samples still ahead. A chunk leaving the
+    // tracking view is not proof that a previously open passage was sealed.
+    boolean blocked(Terrain map, Vec p) {
+        if (!landing() || straight()) return false;
+        var at = project(p);
+        for (int i = at.segment + 1; i < path.size() - 1; i++)
+            if (blockedAt(map, path.get(i))) return true;
+        if (end != End.DETOUR || at.segment > 1) return false;
+        // The two turn points sit outside the partition. A new obstruction
+        // may be inside the shaft while both turn points remain clear.
+        var a = path.get(1);
+        var delta = path.get(2).add(a.scale(-1));
+        int count = (int) ceil(length(delta));
+        int passed = at.segment == 1 ? (int) floor(at.fraction * count) : 0;
+        for (int i = passed + 1; i < count; i++)
+            if (blockedAt(map, a.add(delta.scale((double) i / count)))) return true;
+        return false;
+    }
+
+    private static boolean blockedAt(Terrain map, Vec p) {
+        var shape = map.at((int) floor(p.x()), (int) floor(p.y()), (int) floor(p.z())).shape();
+        return shape == Terrain.Shape.SOLID || shape == Terrain.Shape.DANGER;
+    }
+
+    // Project onto the remaining polyline, then follow it by arc length. Only
+    // the observed position may retire a segment. Forecast branches share it.
+    private Vec ahead(Vec p, boolean observed, double lead) {
+        var at = project(p);
+        int best = at.segment;
+        double fraction = at.fraction;
         if (observed) first = best;
 
         for (int i = best; i + 1 < path.size(); i++) {
@@ -192,6 +243,46 @@ final class Corridor {
         var p = frame.position();
         var start = frame.mode() == Scenario.Mode.GROUND ? p.withY(p.y() + 2.5) : p;
         return new Search(map, End.LANDING, gentle).find(start, goal, reverse, 0);
+    }
+
+    // The lower endpoint is where a roof distinguishes a different floor
+    // from an ordinary climb up a hill. Unknown cells cannot establish a roof.
+    private static int partition(Terrain map, Vec p, Vec goal) {
+        Vec low = p.y() < goal.y() ? p : goal;
+        int x = (int) floor(low.x()), z = (int) floor(low.z());
+        int bottom = (int) floor(low.y());
+        int top = min(bottom + RANGE, (int) ceil(max(p.y(), goal.y())) - 1);
+        for (int y = bottom + 1; y <= top; y++) {
+            var shape = map.at(x, y, z).shape();
+            if (shape != Terrain.Shape.AIR) return shape.hasGeometry() ? y : Terrain.UNKNOWN_HEIGHT;
+        }
+        return Terrain.UNKNOWN_HEIGHT;
+    }
+
+    static boolean separated(Terrain map, Vec p, Vec goal) {
+        int y = partition(map, p, goal);
+        if (y == Terrain.UNKNOWN_HEIGHT) return false;
+        if (p.y() < goal.y()) return true;
+        // A small overhang is already handled by local approach steering.
+        int x = (int) floor(goal.x()), z = (int) floor(goal.z()), covered = 0;
+        for (int d : new int[] {-FINE, FINE}) {
+            if (map.at(x + d, y, z).shape().hasGeometry()) covered++;
+            if (map.at(x, y, z + d).shape().hasGeometry()) covered++;
+        }
+        return covered >= 3;
+    }
+
+    static Corridor detour(Terrain map, Replay.Frame frame, Vec goal) {
+        var p = frame.position();
+        int bottom = partition(map, p, goal);
+        if (bottom == Terrain.UNKNOWN_HEIGHT) return null;
+        var low = p.y() < goal.y() ? p : goal;
+        int x = (int) floor(low.x()), z = (int) floor(low.z());
+        int top = bottom;
+        while (top < bottom + RANGE && top < max(p.y(), goal.y())
+                && map.at(x, top, z).shape().hasGeometry()) top++;
+        var start = frame.mode() == Scenario.Mode.GROUND ? p.withY(p.y() + 2.5) : p;
+        return new Search(map, End.DETOUR).through(start, goal, bottom, top);
     }
 
     // Seek an open point near the forward edge of the loaded region. No
@@ -255,6 +346,77 @@ final class Corridor {
                 if (!clear(p) || margin > 0 && !wide(p, margin)) return false;
             }
             return true;
+        }
+
+        // Look for an aperture on each face of the partition. The two need
+        // not overlap in X/Z: a sloped passage has staggered openings.
+        private Vec opening(Vec goal, double y, Vec other) {
+            var center = goal.withY(y);
+            double direct = length(other.add(center.scale(-1)));
+            Vec best = null;
+            double score = Double.POSITIVE_INFINITY;
+            for (int r = 0; r <= RANGE / 2 && remaining > 0; r += CORNER_STEP) {
+                // At most half the lateral offset can be recovered on the other leg.
+                if (r * .5 >= score) break;
+                for (int x = -r; x <= r; x += CORNER_STEP) {
+                    int step = abs(x) == r ? CORNER_STEP : 2 * r;
+                    for (int z = -r; z <= r; z += step) {
+                        var q = center.add(new Vec(x, 0, z));
+                        if (!clear(q) || !wide(q, 1)) continue;
+                        double cost = hypot(x, z) + .5 * (length(other.add(q.scale(-1))) - direct);
+                        for (int k = 2; k <= LOOK; k++) {
+                            if (!wide(q, k)) {
+                                cost += (LOOK + 1 - k) * CORNER_STEP;
+                                break;
+                            }
+                        }
+                        if (cost < score) {
+                            score = cost;
+                            best = q;
+                        }
+                    }
+                }
+            }
+            return best;
+        }
+
+        // Sweep short sections so a long diagonal never scans its entire
+        // bounding volume. A sampled centerline can skip a thin obstruction.
+        private boolean passage(Vec a, Vec b) {
+            var delta = b.add(a.scale(-1));
+            if (length(delta) > 2 * RANGE) return false;
+            int count = max(1, (int) ceil(length(delta) / CORNER_STEP));
+            var p = a;
+            for (int i = 1; i <= count; i++) {
+                var q = a.add(delta.scale((double) i / count));
+                if (map.sweep(p, q.add(p.scale(-1)), Terrain.GLIDING, null).kind() != Terrain.Kind.CLEAR)
+                    return false;
+                p = q;
+            }
+            return true;
+        }
+
+        private Corridor through(Vec start, Vec goal, int bottom, int top) {
+            boolean climb = start.y() < goal.y();
+            double lift = 1.5;
+            while (lift < 8 && clear(goal.withY(goal.y() + lift + 2))) lift++;
+            var aim = goal.withY(goal.y() + lift);
+            double inset = min(2.5, (top - bottom) * .5);
+            var lower = opening(goal, bottom + inset, start);
+            if (lower == null) return null;
+            // On a thin floor both probes are in the same plane. Reuse the
+            // opening so separate apertures cannot imply a horizontal shaft.
+            double rise = top - bottom - 2 * inset;
+            var upper = rise > 0 ? opening(goal, top - inset, lower) : lower;
+            if (upper == null) return null;
+            // Start the turn clear of the lips, not against the block edge.
+            Vec axis = rise > 0 ? upper.add(lower.scale(-1)).scale(1 / rise) : new Vec(0, 1, 0);
+            var in = lower.add(axis.scale(-inset - FINE));
+            var out = upper.add(axis.scale(inset + FINE));
+            var path = List.of(start, climb ? in : out, climb ? out : in, aim);
+            for (int i = 1; i < path.size(); i++)
+                if (!passage(path.get(i - 1), path.get(i))) return null;
+            return new Corridor(path, end);
         }
 
         private Corridor shorten(Node last, Vec goal) {

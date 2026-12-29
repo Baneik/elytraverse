@@ -190,8 +190,8 @@ final class Session {
         }
         var result = probe(survey, Survey.MAX_TICKS, levels);
         boolean incomplete = switch (result.status()) {
-            case "CORRIDOR_PREFIX", "CORRIDOR_SEARCH", "UNKNOWN", "TARGET_UNKNOWN",
-                    "START_UNKNOWN", "JUMP_UNKNOWN" -> true;
+            case "CORRIDOR_PREFIX", "CORRIDOR_SEARCH", "CORRIDOR_VERTICAL_SEARCH",
+                    "UNKNOWN", "TARGET_UNKNOWN", "START_UNKNOWN", "JUMP_UNKNOWN" -> true;
             default -> false;
         };
         if (incomplete) {
@@ -1241,6 +1241,9 @@ final class Session {
                 case "CORRIDOR_SEARCH" -> tr("reason.corridor_search");
                 case "CORRIDOR_BUDGET" -> tr("reason.corridor_budget");
                 case "CORRIDOR_PREFIX" -> tr("reason.corridor_prefix");
+                case "CORRIDOR_VERTICAL_SEARCH" -> tr("reason.vertical_search");
+                case "CORRIDOR_VERTICAL_BUDGET" -> tr("reason.vertical_budget");
+                case "CORRIDOR_VERTICAL_STALLED" -> tr("reason.vertical_stalled");
                 case "ESTIMATE_SPENT" -> tr("reason.estimate_spent");
                 case "ESTIMATE_TIME" -> tr("reason.estimate_time");
                 case "WING_RESERVE" -> tr("reason.wing_reserve");
