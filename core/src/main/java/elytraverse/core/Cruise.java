@@ -437,14 +437,25 @@ public final class Cruise {
         return (remaining - 1) * minimumBurn(f.requested()) >= cost ? rise : 0;
     }
 
-    private static Physics.Look poweredArc(Replay.Frame f, Vec delta) {
-        // A near-zero braking vector can reverse every tick. Bias the bearing
-        // to the side we are already passing on, fading back to direct flight
-        // as the remaining powered travel shrinks.
+    private static double bend(double heading, double aim) {
+        return heading + clamp(IEEEremainder(aim - heading, 2 * PI), -ARC_STEER, ARC_STEER);
+    }
+
+    private Physics.Look poweredArc(Replay.Frame f, Vec delta) {
         var v = f.velocity();
+        double turn = delta.x() * v.z() - delta.z() * v.x();
+        if (Double.isFinite(ceiling)) {
+            // Aiming at the projected stopping point can swap sides when it
+            // crosses the pad. Use the braking distance to size a lateral
+            // offset instead, so the turn starts before an early burnout.
+            double offset = atan2(BRAKING_TICKS * v.horizontal(), delta.horizontal());
+            double yaw = bend(bearing(v), bearing(delta) - copySign(offset, turn));
+            double change = IEEEremainder(-toDegrees(yaw) - f.look().yaw(), 360);
+            double lift = ceiling - f.position().y() - VERTICAL_LEAD * v.y();
+            return new Physics.Look(f.look().yaw() + clamp(change, -30, 30), -clamp(lift * 4, 0, 40));
+        }
         double reach = min(f.boostLeft() + 8, 2 * APPROACH_RADIUS);
         double arc = PI * .85 * max(0, 1 - delta.horizontal() / reach);
-        double turn = delta.x() * v.z() - delta.z() * v.x();
         double yaw = bearing(delta) - copySign(arc, turn);
         // boostLeft is an upper bound. Ease the height reference down during
         // the uncertain tail, retaining a glide reserve even on late burnout.
@@ -489,8 +500,7 @@ public final class Cruise {
             if (wideTurn) {
                 // Under a low deck start bending at the projected stopping point.
                 // Waiting until we pass the pad can cost another burn to return.
-                double turn = IEEEremainder((layered ? yaw : bearing(delta)) - heading, 2 * PI);
-                yaw = heading + clamp(turn, -ARC_STEER, ARC_STEER);
+                yaw = bend(heading, layered ? yaw : bearing(delta));
             } else if (delta.x() * v.x() + delta.z() * v.z() < BRAKING_TICKS * s * s) {
                 yaw = heading + copySign(PI / 2, delta.x() * v.z() - delta.z() * v.x());
             }
@@ -1118,6 +1128,38 @@ public final class Cruise {
             break;
         }
         return powered;
+    }
+
+    // A tight bend can make two opposite steering choices alternate every
+    // tick. Keep the checked escape, but try carrying the current heading
+    // for one more impulse before resuming level or lateral guidance.
+    private Candidate softenReversal(Candidate escape, Candidate fallback, int limit, boolean preview) {
+        // Restrict this to long rolling trips. Near a visible landing or
+        // when validating a complete route, a reversal may set up its entry.
+        if (startDistance <= Corridor.RANGE || frame.boostLeft() <= 0 || corridor == null
+                || !corridor.frontier() || exploring() || !arrival.isEmpty() || trial || predicting
+                || !following(frame.position(), task.target().distance(frame.position()))) return escape;
+        double yaw = frame.look().yaw();
+        if (abs(IEEEremainder(escape.command.look().yaw() - yaw, 360)) < 120) return escape;
+
+        // A close pass has already passed every physical check. Do not
+        // turn around solely to gain the extra clearance margin.
+        if (fallback != null && abs(IEEEremainder(fallback.command.look().yaw() - yaw, 360)) <= 60)
+            return fallback;
+        var first = new Control(1, new Physics.Look(yaw, 0), Set.of());
+        limit = min(limit, steps + CLEARANCE_LIMIT);
+        for (int alt : new int[] {LEVEL, BRAKE + 3, BRAKE + 4}) {
+            if (steps >= limit) break;
+            nominal = alternative = null;
+            proximity = Proximity.CLEAR;
+            extended = false;
+            var path = preview ? new ArrayList<Replay.Frame>() : null;
+            if (preview) path.add(frame);
+            if (check(current, HORIZON, alt, HORIZON, MANEUVER_PITCH, first, path)
+                    && proximity == Proximity.CLEAR)
+                return new Candidate(first, preview ? List.copyOf(path) : List.of(), nominal, alternative, false, false);
+        }
+        return escape;
     }
 
     private Decision accept(Candidate c) {
@@ -1998,11 +2040,17 @@ public final class Cruise {
         var retries = new ArrayList<Integer>();
         int longest = 0;
         int adjust = corridor != null && (correcting || corridor.tracking == CLOSE) && !conserve && canCorrect() ? ADJUSTMENTS : 0;
-        // The wider turn competes only in open, short flights after ignition.
-        // Check every burnout branch before preferring it to the usual guide.
+        // Below the usual descent reserve, a rolling corridor can still
+        // leave room to turn. Check this as a separate candidate so tight
+        // exits and early burnout can still use the original braking guide.
+        // Leave complete, preflighted approaches on their verified steering.
         boolean arc = frame.mode() == Mode.GLIDE && frame.boostLeft() > 0
-                && startDistance <= CRUISE_DISTANCE && seen && arrival.isEmpty()
-                && !layered && corridor == null && !Double.isFinite(ceiling) && endurance == null;
+                && seen && arrival.isEmpty() && !layered && endurance == null
+                && (startDistance <= CRUISE_DISTANCE && corridor == null && !Double.isFinite(ceiling)
+                        || extending && corridor != null && Double.isFinite(ceiling) && !turnRoom
+                            && !following(frame.position(), distance)
+                            && frame.position().y() - goal.y() > 2 * HORIZON * LEVEL_SINK
+                            && hasTurnRoom(goal, 2));
         int last = correctionsOnly ? adjust : adjust + directions;
         for (int j = correctionsOnly ? 1 : arc ? -1 : 0; j <= last + retries.size(); j++) {
             int i = max(0, j - adjust);
@@ -2107,6 +2155,8 @@ public final class Cruise {
                                 && alt == 0
                                 && task.target().distance(frame.position()) <= APPROACH_RADIUS)
                             candidate = glideApproach(candidate, limit, preview);
+                        if (!wholeRoute && !finalVisible && !ignite)
+                            candidate = softenReversal(candidate, fallback, limit, preview);
                         return accept(candidate);
                     }
                     if (fallback == null) {

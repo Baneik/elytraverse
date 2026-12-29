@@ -60,6 +60,8 @@ python tools/analysis/client_smoke.py --mc 26.2 Recovery
 
 用 `-PflightTest -PflightEnclosure` 在临时世界测试主世界和地狱的 160 格封顶通道。包括净高 24 格的直廊、只留底部 8 格的隔墙、连续三道交错侧门和净高 6 格的直廊。最后一项主手拿三级、主背包放一级，核对实际消耗和手持物。每条航线都复核到原目标站稳。
 
+核心测试 `CorridorTurnChecks` 在视距内逐步出现低顶的长廊检查途中超过 150° 的转头、最长连续次数、耗时和点火量。`CruiseChecks.coveredTurn` 分别检查末段有转弯空间和必须急刹的情形。`CoastChecks` 用不能保持固定朝向的短通道检查剩余推力期间的分段制动和 12 种燃尽时序。`RecoveryLandingChecks` 验证应急期间禁止再点火、真实燃尽后查找附近落点及回放一致性。详细日志只含原控制器曾读取的格子。若新动作超出该范围，缺失读数不能当成空气，也不能根据局部复算推断最终落地。
+
 用 `-PflightTest -PflightCaverns -PflightSeed=95402 -PflightCount=6` 在自然生成的地狱抽取起终点并导航。可用 `-PflightSight=5` 缩小飞行视距，或加 `-PflightDistance=352` 在另一片区域抽取落点。加 `-PflightOverworldCaves` 可切换到主世界地下，采样区间 Y=-64 至 63。主世界快照 `caves-overworld-<种子>.gz` 的高度按 Y+64 存储，实飞和手填坐标使用真实高度。加 `-PflightPredict` 可在水平距离至少 96 格的地面试飞前验证种子预估、取消和重新请求，记录 `CAVERN PREDICT`。世界和快照只保存在测试目录。构建成功只说明测试完成，到达、备降、拒飞及空中交还需分开统计。
 
 用以下固定下界航线检查自动种子预估。检查从选点出发入口直接发起任务，断言单人种子匹配且后台预估产生方向。抵达时还检查起飞记录含有提示并复核轨迹。结果应同时包含 `CAVERN AUTO` 和 `CAVERN RESULT 0 SUCCESS`。独立服用例另检查设置页的失焦保存、关窗回显、无效值保护、清除和连接授权隔离。

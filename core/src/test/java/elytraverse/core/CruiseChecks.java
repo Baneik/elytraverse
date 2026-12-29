@@ -585,6 +585,44 @@ final class CruiseChecks {
         require(outside && state.result() == Replay.Result.SUCCESS, "cave " + state.result());
     }
 
+    // A low passage hands off to final approach while the last rocket can
+    // still push the pilot across the landing column for several ticks.
+    private static void coveredTurn(int delay, int burn, int halfWidth) {
+        int distance = 130;
+        var input = task(distance, 8);
+        var full = new Terrain(input.known(), c -> {
+            if (Math.abs(c.x()) > halfWidth || c.y() >= 80) return WALL;
+            if (c.y() == 63 && Math.abs(c.x()) <= 1 && Math.abs(c.z() - distance) <= 1) return GOAL;
+            return c.y() < 64 ? WALL : Block.AIR;
+        });
+        var sim = new Replay(input, full);
+        var state = sim.initial();
+        int[] center = {0};
+        var pilot = new Cruise(input, new Terrain(input.known(), c -> Math.abs(c.z() - center[0]) > 96
+                ? Block.UNKNOWN : full.at(c.x(), c.y(), c.z())), 1);
+        String label = "covered approach delay=" + delay + " burn=" + burn + " width=" + halfWidth;
+        int fire = -100, powered = 0;
+        while (state.result() == Replay.Result.RUNNING) {
+            center[0] = (int) Math.floor(state.position().z());
+            var decision = pilot.decide(false);
+            var cmd = decision.command();
+            require(cmd != null, label + " " + decision.status());
+            if (cmd.actions().contains(Action.IGNITE)) fire = state.tick() + 1;
+            if (state.thrust() && input.target().distance(state.position()) <= 9) {
+                powered++;
+                double turn = Math.abs(Math.IEEEremainder(cmd.look().yaw() - state.look().yaw(), 360));
+                if (halfWidth >= 7) require(turn <= 30.01, label + " turn=" + turn);
+            }
+            int age = state.tick() + 1 - fire;
+            state = sim.frame(sim.step(cmd.look(), cmd.actions(), age == Plan.ACK, age == delay ? burn : 0));
+            var predicted = pilot.observeLive(state.velocity());
+            require(predicted.position().equals(state.position()) && predicted.velocity().equals(state.velocity()),
+                    label + " prediction drift");
+        }
+        require(state.result() == Replay.Result.SUCCESS && state.requested() <= 2, label + " " + state.result());
+        if (burn == 27 || burn == 28) require(powered >= 12, label + " missing powered approach");
+    }
+
     static void main() {
         steering();
         delayedImpulse();
@@ -615,6 +653,12 @@ final class CruiseChecks {
         partialRoof();
         CloseStudy.check();
         ShortApproachChecks.check();
+        for (int delay = Plan.ACK; delay <= Plan.DELAY; delay++) {
+            for (int burn = Plan.BURN; burn <= Plan.BURN + 11; burn++) coveredTurn(delay, burn, 14);
+            // An actual wall can block the curve even after the room check.
+            coveredTurn(delay, 27, 3);
+            coveredTurn(delay, 28, 2);
+        }
         VerticalApproachChecks.check();
         caveExit(150, 1);
         caveExit(300, 2);
@@ -628,6 +672,7 @@ final class CruiseChecks {
         EnclosureStudy.check();
         ExplorationChecks.check();
         BranchChecks.check();
+        CorridorTurnChecks.check();
         CoastChecks.check();
         RecoveryLandingChecks.check();
         PassageStudy.check();
