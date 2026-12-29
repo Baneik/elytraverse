@@ -9,6 +9,7 @@ import elytraverse.core.Guidance;
 import elytraverse.core.Physics;
 import elytraverse.core.Replay;
 import elytraverse.core.Scenario;
+import elytraverse.core.Terrain;
 
 import static elytraverse.fabric.Messages.tr;
 import static elytraverse.fabric.Elytraverse.*;
@@ -270,10 +271,59 @@ final class NavigationChecks {
                             + camera.xRot());
     }
 
+    private static void placeFiles(Minecraft mc) {
+        try {
+            var file = Files.createTempFile("elytraverse-places-", ".json");
+            try {
+                var zero = new Place("zero", 0, 0, 0, 0, null);
+                if (!Settings.write(file, List.of(zero))) throw new AssertionError("write place fixture");
+                String valid = Files.readString(file);
+                var book = new Places(mc.level, file);
+                if (!book.ordered().equals(List.of(zero))) throw new AssertionError("explicit zero coordinates");
+                for (String axis : List.of("x", "y", "z")) {
+                    var rows = JsonParser.parseString(valid).getAsJsonArray();
+                    rows.get(0).getAsJsonObject().remove(axis);
+                    String invalid = rows.toString();
+                    Files.writeString(file, invalid);
+                    book.reload();
+                    if (book.warning().isEmpty() || !book.ordered().isEmpty() || book.replace(null, zero)
+                            || !Files.readString(file).equals(invalid))
+                        throw new AssertionError("missing " + axis + " did not protect the file");
+                }
+                Files.writeString(file, valid);
+                book.reload();
+                if (!book.warning().isEmpty() || !book.replace(book.ordered().getFirst(), zero.withPin(1)))
+                    throw new AssertionError("repaired place file stayed read-only");
+            } finally {
+                Files.deleteIfExists(file);
+            }
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void placeSupport() {
+        var target = new Place("slab", 0, 177, 24, 0, null).target();
+        var map = new Terrain(new Terrain.Box(new Terrain.Cell(0, 174, 24), new Terrain.Cell(0, 180, 24)));
+        var base = new Terrain.Cell(0, 176, 24);
+        var head = new Terrain.Cell(0, 178, 24);
+        var slab = new Terrain.Block(Terrain.Shape.PARTIAL, "pad",
+                List.of(new Terrain.Part(0, 0, 0, 1, .5, 1)));
+        map.fill(0, new Terrain.Box(base, base), Survey.HAZARD);
+        if (NavigationScreen.standable(map, target)) throw new AssertionError("dangerous place");
+        map.fill(0, new Terrain.Box(base, base), slab);
+        if (!NavigationScreen.standable(map, target) || map.resolve(target).center().y() != 176.5)
+            throw new AssertionError("slab place rejected");
+        map.fill(0, new Terrain.Box(head, head), Survey.SOLID);
+        if (NavigationScreen.standable(map, target)) throw new AssertionError("blocked place");
+    }
+
     static Physics.Look fly(ClientGameTestContext ctx) {
         var keys = ctx.getInput();
         ctx.runOnClient(
                 mc -> {
+                    placeFiles(mc);
+                    placeSupport();
                     var settings = Settings.INSTANCE;
                     settings.delay = 40;
                     settings.cap = -1;
@@ -315,8 +365,25 @@ final class NavigationChecks {
                             tr("hud.distance", 300), 42, rockets, tr("hud.estimate", 1), takeover);
                     if (mc.font.width(bar) > 286 || !bar.endsWith(takeover) || !bar.contains(rockets))
                         throw new AssertionError("clipped flight controls " + bar);
+                    for (String distance : List.of("", tr("hud.distance", 300))) {
+                        String pending = FlightHud.status(mc.font, 286, tr("hud.pending", "Camp".repeat(24)),
+                                distance, 42, rockets, "", "");
+                        if (!pending.endsWith(rockets) || mc.font.width(pending) > 286)
+                            throw new AssertionError("clipped rocket count " + pending);
+                        String diversion = FlightHud.status(mc.font, 360, tr("stage.divert"), distance,
+                                42, rockets, "", takeover);
+                        if (!diversion.startsWith(tr("stage.divert")) || !diversion.contains(rockets)
+                                || !diversion.endsWith(takeover) || mc.font.width(diversion) > 360)
+                            throw new AssertionError("missing diversion controls " + diversion);
+                    }
                 });
         ctx.takeScreenshot("lab-settings");
+        fields(ctx, "2", "0");
+        ctx.clickScreenButton(tr("menu.places"));
+        ctx.runOnClient(mc -> {
+            if (Settings.load().cap != 0) throw new AssertionError("zero rocket cap lost");
+        });
+        ctx.clickScreenButton(tr("menu.strategy"));
         fields(ctx, "2", Integer.toString(RocketSupply.MAX + 1));
         ctx.clickScreenButton(tr("menu.places"));
         ctx.clickScreenButton(tr("strategy.endurance", tr("common.off")));

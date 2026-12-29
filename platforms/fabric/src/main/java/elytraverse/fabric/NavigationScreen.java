@@ -195,7 +195,8 @@ final class NavigationScreen extends GameScreen {
                     delay = "0";
                     rebuildWidgets();
                 });
-        input(tr("common.auto"), cap, 144, 82, 94, s -> cap = s);
+        input(tr("common.auto"), cap, 144, 82, 94, s -> cap = s)
+                .setTooltip(Tooltip.create(Component.literal(tr("strategy.glide_only"))));
         button(
                 tr("common.reset"),
                 244,
@@ -580,6 +581,14 @@ final class NavigationScreen extends GameScreen {
                         && !draft[3].isBlank();
     }
 
+    static boolean standable(Terrain terrain, Scenario.Target target) {
+        // Resolve the same first surface as flight planning, but keep the saved integer marker.
+        var landing = terrain.resolve(target);
+        return landing.drop() == 0
+                && terrain.sweep(landing.center(), Vec.ZERO, Terrain.STANDING, landing.surface()).kind()
+                        == Terrain.Kind.CLEAR;
+    }
+
     private void store() {
         if (!inWorld()) return;
         try {
@@ -612,11 +621,7 @@ final class NavigationScreen extends GameScreen {
                             true);
             var foot = site.read(new Terrain.Cell(p.x(), p.y() - 1, p.z()));
             boolean unknown = foot == Terrain.Block.UNKNOWN;
-            if (!unknown
-                    && (foot != Survey.PAD
-                            || site.read(new Terrain.Cell(p.x(), p.y(), p.z())) != Terrain.Block.AIR
-                            || site.read(new Terrain.Cell(p.x(), p.y() + 1, p.z()))
-                                    != Terrain.Block.AIR)) {
+            if (!unknown && !standable(new Terrain(site.bounds, site::read), site.target)) {
                 notice = tr("places.support");
                 return;
             }
@@ -671,6 +676,7 @@ final class NavigationScreen extends GameScreen {
             line(g, tr("strategy.delay"), 0, 61);
             line(g, tr("strategy.limit"), 0, 88);
             if (endurance) line(g, tr("strategy.floor"), 154, 142);
+            if (cap.strip().equals("0")) line(g, tr("strategy.glide_short"), 0, 191);
         } else if (page == Page.KEYS) {
             for (var key : FlightKeys.values()) line(g, tr(key.titleKey), 0, bindingRow(key) + 6);
         } else if (page == Page.PLACES || choosing()) renderPlaces(g);

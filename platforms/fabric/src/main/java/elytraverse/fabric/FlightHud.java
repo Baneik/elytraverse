@@ -87,16 +87,23 @@ final class FlightHud {
         return new Box(x, y, b.w, b.h);
     }
 
-    // Keep the takeover instruction intact even when a long destination fills the bar.
+    // Fit long destination names into the space left by the rocket count and takeover key.
     static String status(Font font, int width, String state, String distance, int tick,
             String rockets, String estimate, String takeover) {
-        String full = String.join("   ", state, distance, "T" + tick, rockets, estimate, takeover);
-        if (font.width(full) <= width) return full;
-        String compact = String.join("   ", state, distance, rockets, takeover);
-        if (font.width(compact) <= width) return compact;
-        String controls = rockets + "   " + takeover;
+        String controls = takeover.isEmpty() ? rockets : rockets + "   " + takeover;
+        if (!distance.isEmpty()) {
+            String progress = state + "   " + distance;
+            if (!takeover.isEmpty()) {
+                String details = estimate.isEmpty() ? rockets : rockets + "   " + estimate;
+                String full = String.join("   ", progress, "T" + tick, details, takeover);
+                if (font.width(full) <= width) return full;
+            }
+            String compact = progress + "   " + controls;
+            if (font.width(compact) <= width) return compact;
+        }
         int room = width - font.width("   " + controls);
-        if (room < font.width("…")) return font.width(controls) <= width ? controls : takeover;
+        if (room < font.width("…"))
+            return takeover.isEmpty() || font.width(controls) <= width ? controls : takeover;
         return fit(font, state, room) + "   " + controls;
     }
 
@@ -137,22 +144,19 @@ final class FlightHud {
             String distance = INSTANCE.detail == 0
                     ? tr("hud.distance", (int) ceil(s.task.target().distance(Controls.position(mc.player))))
                     : "";
-            if (s.diverting()) {
-                if (INSTANCE.detail == 0) state += "   " + distance + "   T" + f.tick();
-                bar(g, font, state, GOLD);
-                return;
-            }
+            boolean diverting = s.diverting();
             int used = s.spent + f.requested() - (f.pending() ? 1 : 0);
-            String limit = s.rocketLimit(s.spent + s.task.limits().rockets());
+            int budget = s.task.limits().rockets();
+            boolean unpowered = diverting && budget == 0;
+            String limit = unpowered ? Integer.toString(s.spent) : s.rocketLimit(s.spent + budget);
             String rockets = tr("hud.rockets", used + (f.pending() ? "+1" : ""), limit);
-            if (s.autoLimit) rockets += " " + tr("common.auto");
-            if (INSTANCE.detail == 0 && s.log.detailed)
-                state = status(font, g.guiWidth() - 34, state, distance, f.tick(), rockets,
-                        tr("hud.estimate", s.estimateCount),
-                        tr("hud.takeover", FlightKeys.INTERRUPT.instruction()));
-            else if (INSTANCE.detail == 0) state = String.join("   ", state, distance, rockets);
-            else state += "   " + rockets;
-            bar(g, font, state, s.survey.live && !s.seen ? GOLD : MINT);
+            if (s.autoLimit && !unpowered) rockets += " " + tr("common.auto");
+            // Nearby diversions may still ignite. Keep controls visible even in the minimal bar.
+            boolean diagnostics = INSTANCE.detail == 0 && s.log.detailed;
+            state = status(font, g.guiWidth() - 34, state, distance, f.tick(), rockets,
+                    diagnostics && !diverting ? tr("hud.estimate", s.estimateCount) : "",
+                    diverting || diagnostics ? tr("hud.takeover", FlightKeys.INTERRUPT.instruction()) : "");
+            bar(g, font, state, diverting || s.survey.live && !s.seen ? GOLD : MINT);
         }
     }
 

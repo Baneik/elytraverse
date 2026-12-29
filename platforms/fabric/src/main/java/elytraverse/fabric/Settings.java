@@ -6,6 +6,7 @@ import elytraverse.core.Endurance;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.google.gson.GsonBuilder;
 
@@ -140,8 +141,21 @@ final class Settings {
         return write(FILE, data);
     }
 
-    static <T> T read(Path path, Class<T> type) throws IOException {
-        return Objects.requireNonNull(JSON.fromJson(Files.readString(path), type));
+    static List<Place> readPlaces(Path path) throws IOException {
+        var rows = Objects.requireNonNull(JSON.fromJson(Files.readString(path), JsonArray.class));
+        var places = new ArrayList<Place>(rows.size());
+        for (var row : rows) {
+            var data = row.getAsJsonObject();
+            // Gson defaults absent primitives to zero and its tree reader truncates fractional ints.
+            for (String field : List.of("x", "y", "z", "pin")) {
+                if (field.equals("pin") && !data.has(field)) continue;
+                if (!(data.get(field) instanceof JsonPrimitive value) || !value.isNumber())
+                    throw new IllegalArgumentException("Missing numeric field: " + field);
+                value.getAsBigDecimal().intValueExact();
+            }
+            places.add(JSON.fromJson(data, Place.class));
+        }
+        return List.copyOf(places);
     }
 
     static boolean write(Path path, Object value) {

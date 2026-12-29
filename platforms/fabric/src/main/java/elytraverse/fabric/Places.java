@@ -20,25 +20,33 @@ final class Places {
     private boolean broken;
     private static Places current;
 
-    private Places(Minecraft mc) {
-        world = mc.level;
-        var server = mc.getSingleplayerServer();
-        String origin;
-        if (server != null) {
-            var save = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
-            origin = save + "\n" + server.overworld().getSeed();
-        } else {
-            origin = "server\n" + mc.getCurrentServer().ip.strip().toLowerCase(Locale.ROOT);
-        }
-        String scope = origin + "\n" + GameData.dimension(world);
-        var id = UUID.nameUUIDFromBytes(scope.getBytes(StandardCharsets.UTF_8));
-        file = Settings.ROOT.resolve("places").resolve(id + ".json");
+    Places(ClientLevel world, Path file) {
+        this.world = world;
+        this.file = file;
         reload();
+    }
+
+    private static Path fileFor(Minecraft mc) {
+        String dimension = GameData.dimension(mc.level);
+        var server = mc.getSingleplayerServer();
+        if (server == null) return serverFile(mc.getCurrentServer().ip, dimension);
+        var save = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        return scopedFile(save + "\n" + server.overworld().getSeed(), dimension);
+    }
+
+    static Path serverFile(String address, String dimension) {
+        return scopedFile("server\n" + address.strip().toLowerCase(Locale.ROOT), dimension);
+    }
+
+    private static Path scopedFile(String origin, String dimension) {
+        String scope = origin + "\n" + dimension;
+        var id = UUID.nameUUIDFromBytes(scope.getBytes(StandardCharsets.UTF_8));
+        return Settings.ROOT.resolve("places").resolve(id + ".json");
     }
 
     static Places get(Minecraft mc) {
         if (!Elytraverse.available(mc)) return null;
-        if (current == null || !current.valid(mc)) current = new Places(mc);
+        if (current == null || !current.valid(mc)) current = new Places(mc.level, fileFor(mc));
         return current;
     }
 
@@ -52,10 +60,7 @@ final class Places {
 
     void reload() {
         try {
-            var items =
-                    Files.notExists(file)
-                            ? List.<Place>of()
-                            : List.of(Settings.read(file, Place[].class));
+            var items = Files.notExists(file) ? List.<Place>of() : Settings.readPlaces(file);
             var pins = new HashSet<Integer>();
             for (var item : items)
                 if (item.source() != null || item.pin() > 0 && !pins.add(item.pin()))
