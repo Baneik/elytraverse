@@ -1964,8 +1964,15 @@ public final class Cruise {
             // A flyable bend may need more room than the swept centerline.
             // Spend only the remaining trial work, with the same landing proof.
             if (!frontier && steps < visibleLimit) {
-                var centered = Maze.smooth(view, points);
-                if (!centered.isEmpty() && tryMaze(view, centered, List.of(powered))) return true;
+                var geometry = Maze.smoother(view);
+                var previous = List.<Vec>of();
+                for (var scale : Maze.Scale.values()) {
+                    if (steps >= visibleLimit) break;
+                    var centered = geometry.smooth(points, scale);
+                    if (centered.isEmpty() || centered.equals(previous)) continue;
+                    if (tryMaze(view, centered, List.of(powered))) return true;
+                    previous = centered;
+                }
             }
             maze = null;
             mazeFrontier = false;

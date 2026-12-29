@@ -36,12 +36,23 @@ final class Maze {
         return new Maze(map, distance).search(start, goal);
     }
 
-    // Retry a failed flight through the same passage. A clear straight
-    // sweep can hug a wall or place a bend too close to a low ceiling.
-    static List<Vec> smooth(Terrain map, List<Vec> points) {
-        if (points.size() < 2 || points.size() > LENGTH) return List.of();
+    enum Scale { LOCAL, BROAD }
+
+    static Maze smoother(Terrain map) {
+        // Both retries share this one allowance and the departure snapshot.
         var maze = new Maze(map, 0);
         maze.reads = 16_000;
+        return maze;
+    }
+
+    // Retry a failed flight through the same passage. A clear straight
+    // sweep can hug a wall or place a bend too close to a low ceiling.
+    List<Vec> smooth(List<Vec> points, Scale scale) {
+        if (reads <= 0 || points.size() < 2 || points.size() > LENGTH) return List.of();
+        // On a longer arc, spaced-out samples let a turn begin earlier
+        // and avoid steering towards every small recess in the wall.
+        int spacing = scale == Scale.LOCAL ? 4 : 8;
+        int radius = scale == Scale.LOCAL ? 4 : 6;
         var path = new ArrayList<Vec>();
         path.add(points.getFirst());
         double length = 0;
@@ -52,7 +63,7 @@ final class Maze {
             length += span;
             if (length > LENGTH) return List.of();
             // Keep the original corners and sample the long shortcuts too.
-            int n = max(1, (int) round(span / 4));
+            int n = max(1, (int) round(span / spacing));
             for (int j = 1; j < n; j++) path.add(a.add(b.add(a.scale(-1)).scale((double) j / n)));
             path.add(b);
         }
@@ -66,26 +77,26 @@ final class Maze {
                 var c = path.get(i + 1);
                 // Balance wall clearance with straightening the turn. The
                 // axis probes are only a hint: sweep both new edges in full.
-                var q = maze.center(b).scale(.5).add(a.add(c).scale(.25));
-                if (dist(b, q) > .1 && maze.link(a, q) && maze.link(q, c)) {
+                var q = center(b, radius).scale(.5).add(a.add(c).scale(.25));
+                if (dist(b, q) > .1 && link(a, q) && link(q, c)) {
                     path.set(i, q);
                     length += dist(a, q);
                     moved = true;
                     continue;
                 }
             }
-            if (!maze.link(a, b)) return List.of();
+            if (!link(a, b)) return List.of();
             length += dist(a, b);
         }
         return moved && length <= LENGTH ? List.copyOf(path) : List.of();
     }
 
-    private Vec center(Vec p) {
+    private Vec center(Vec p, int radius) {
         int x = (int) floor(p.x()), y = (int) floor(p.y() + GLIDING / 2), z = (int) floor(p.z());
         var q = point(new Cell(x, y, z));
         for (var axis : AXES) {
             int i = 1;
-            while (i <= 4 && air(x + axis[0] * i, y + axis[1] * i, z + axis[2] * i)) i++;
+            while (i <= radius && air(x + axis[0] * i, y + axis[1] * i, z + axis[2] * i)) i++;
             q = q.add(new Vec(axis[0], axis[1], axis[2]).scale((i - 1) * .5));
         }
         return q;
