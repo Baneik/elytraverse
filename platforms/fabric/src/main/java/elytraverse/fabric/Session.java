@@ -66,6 +66,7 @@ final class Session {
     private long totalWork;
     private Future<Solution> pending;
     private int stable, age, launchTick;
+    private RouteCache.Trace flown;
     private String invalid;
     private Sample before, last;
     private Control cmd;
@@ -141,6 +142,7 @@ final class Session {
     }
 
     private Cruise launch() {
+        stopPrediction();
         recordDeparture();
         if (prepared != null && diversion == null) {
             observed = prepared.cells();
@@ -166,16 +168,84 @@ final class Session {
     private Preflight probe(Survey view, int ticks, String order) {
         var input = view.freeze(ticks);
         var places = Places.get(mc);
-        List<Cruise.Passage> hints = List.of();
-        if (places != null) {
-            hints = places.routes.lookup(input);
-            if (hints.isEmpty()) hints = places.prediction.lookup(RouteCache.trip(input));
-        }
-        return Preflight.plan(view, input, order, view.cycleFloor, hints);
+        if (places == null) return Preflight.plan(view, input, order, view.cycleFloor);
+        var trip = RouteCache.trip(input);
+        var cached = places.routes.match(trip);
+        var predicted = places.prediction.lookup(trip);
+        var hints = combine(cached.passages(), predicted);
+        var result = Preflight.plan(view, input, order, view.cycleFloor, hints);
+        log.event("routeHints", "cache", cached.source(), "cached", cached.passages().size(),
+                "prediction", places.prediction.status(trip), "columns", places.prediction.columns(trip),
+                "predicted", predicted.size(), "offered", hints.size(),
+                "retriedWithoutHints", !hints.isEmpty() && result.pilot().suggestions().isEmpty(),
+                "trial", result.pilot().passageStatus());
+        return result;
+    }
+
+    // Prefer a flown passage, but keep a different seed bearing available
+    // in case the launch geometry has changed since the recorded trip.
+    private static List<Cruise.Passage> combine(List<Cruise.Passage> cached, List<Cruise.Passage> predicted) {
+        if (cached.isEmpty()) return predicted;
+        if (predicted.isEmpty()) return cached;
+        var hints = new ArrayList<Cruise.Passage>();
+        hints.add(cached.getFirst());
+        if (Guidance.dist(cached.getFirst().to(), predicted.getFirst().to()) > 8)
+            hints.add(predicted.getFirst());
+        for (int i = 1; i < cached.size() && hints.size() < Cruise.MAX_PASSAGES; i++)
+            hints.add(cached.get(i));
+        return hints;
     }
 
     private SeedPrediction prediction;
     private long predictionDeadline;
+    private SeedPrediction.Rolling rolling;
+    private boolean predictionStarted, cachePriority;
+    private int nextCacheCheck;
+    private Vec cacheOrigin;
+
+    private void stopPrediction() {
+        if (rolling != null) rolling.cancel();
+        rolling = null;
+        predictionStarted = false;
+        cacheOrigin = null;
+        nextCacheCheck = 0;
+        cachePriority = false;
+    }
+
+    private List<Cruise.Passage> refreshHints() {
+        if (diverting() || !cruise.acceptsPassages()) return List.of();
+        int tick = cruise.frame().tick() + 1;
+        var position = cruise.frame().position();
+        var goal = survey.target.center();
+        // Avoid spending a second launch probe on the same patch of terrain.
+        if (cacheOrigin == null) cacheOrigin = survey.start.position();
+        if (!predictionStarted && Guidance.dist(position, cacheOrigin) < 40) return List.of();
+        var places = Places.get(mc);
+        if (places == null) return List.of();
+        if (!predictionStarted) {
+            rolling = places.prediction.rolling(mc, places, goal);
+            predictionStarted = true;
+        }
+        if (tick >= nextCacheCheck && Guidance.dist(position, cacheOrigin) >= 40) {
+            nextCacheCheck = tick + 32;
+            cacheOrigin = position;
+            var cached = places.routes.match(RouteCache.Trip.of(position, goal));
+            cachePriority = !cached.passages().isEmpty();
+            if (cachePriority) {
+                log.event("rollingHints", "tick", tick, "source", cached.source(),
+                        "offered", cached.passages().size());
+                return cached.passages();
+            }
+        }
+        // During a slow turn the time gate can open before the distance
+        // gate. Keep the measured passage until the next actual cache probe.
+        if (rolling == null || cachePriority) return List.of();
+        var result = rolling.poll(position, tick);
+        if (result == null) return List.of();
+        log.event("rollingHints", "tick", tick, "source", "SEED", "status", result.status(),
+                "columns", result.columns(), "offered", result.hints().size());
+        return result.hints();
+    }
 
     // Only re-run a failed ground probe if a chunk it actually read has arrived.
     // A distant goal outside the tracking view must never hold the countdown.
@@ -336,6 +406,8 @@ final class Session {
         long start = System.nanoTime();
         var display = Settings.INSTANCE;
         boolean reused = prepared != null;
+        var incoming = reused ? List.<Cruise.Passage>of() : refreshHints();
+        if (!incoming.isEmpty()) cruise.offerPassages(incoming);
         var d = reused ? prepared.decision()
                 : cruise.decideLive(display.showRoute && display.trail != 4, diversion != null);
         prepared = null;
@@ -346,7 +418,7 @@ final class Session {
         totalWork += d.work();
         log.decision(divertedAt + t + 1, d.status(), evidence);
         if (log.tracing()) {
-            log.observation(observed, t == 0 ? 0 : t + 1, heights);
+            log.observation(observed, t == 0 ? 0 : t + 1, heights, incoming);
             log.event(
                     "decision",
                     "tick",
@@ -375,6 +447,8 @@ final class Session {
                     cruise.ceilingY(),
                     "corridorAim",
                     cruise.corridorAim(),
+                    "passageTrial",
+                    cruise.passageStatus(),
                     "exploration",
                     cruise.explorationPhase(),
                     "climbY",
@@ -383,6 +457,8 @@ final class Session {
                     cruise.via(),
                     "ignitionDeferred",
                     d.ignitionDeferred(),
+                    "boostProbe",
+                    cruise.boostProbe(),
                     "targetKnown",
                     d.targetKnown(),
                     "remaining",
@@ -1183,6 +1259,22 @@ final class Session {
         return null;
     }
 
+    // A redirect starts a new airborne survey. Never join its new destination
+    // to the previous departure, or learn from an alternate landing.
+    private boolean originalRoute() {
+        return !diverting() && survey.start.mode() == Mode.GROUND && mc.level == world && mc.player == player;
+    }
+
+    private void rememberArrival(Vec landing) {
+        if (flown == null || !originalRoute()) return;
+        var places = Places.get(mc);
+        if (places == null) return;
+        List<Cruise.Passage> learned = cruise == null ? List.of() : cruise.learned();
+        var trip = RouteCache.Trip.of(survey.start.position(), survey.target.center());
+        int count = places.routes.remember(flown, trip, landing, learned);
+        if (count > 0) log.event("routeLearned", "points", count, "detours", learned.size());
+    }
+
     void after() {
         if (before == null) return;
         var actual = Sample.capture(player);
@@ -1211,6 +1303,13 @@ final class Session {
             stop(fault);
             return;
         }
+        if (actual.gliding() && originalRoute()) {
+            if (flown == null) {
+                var places = Places.get(mc);
+                if (places != null) flown = places.routes.begin(survey.start.position(), survey.target.center());
+            }
+            if (flown != null) flown.sample(actual.p());
+        }
         if (camera != null && actual.gliding()) camera.gliding(mc);
         if (standing()) {
             releaseCamera(true);
@@ -1219,11 +1318,7 @@ final class Session {
             if (outfit != null && inventoryFree(mc)) restoreEquipment();
         }
         if (frame.result() == Replay.Result.SUCCESS && stable >= 20) {
-            if (!diverting() && cruise != null && mc.level == world) {
-                var places = Places.get(mc);
-                if (places != null) places.routes.remember(
-                        RouteCache.Trip.of(survey.start.position(), survey.target.center()), cruise.learned());
-            }
+            rememberArrival(actual.p());
             stop(diverting() ? "DIVERTED" : "SUCCESS");
             return;
         }
@@ -1232,6 +1327,7 @@ final class Session {
         if (!diverting()
                 && standing()
                 && (actual.forward() != actual.back() || actual.left() != actual.right())) {
+            rememberArrival(actual.p());
             stop("ARRIVED");
             return;
         }
@@ -1413,6 +1509,7 @@ final class Session {
     }
 
     void close(String reason) {
+        stopPrediction();
         if (prediction != null) prediction.cancelAutomatic();
         if (pending != null) pending.cancel(true);
         if (log == null) return;

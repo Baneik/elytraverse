@@ -97,7 +97,11 @@ python tools/analysis/motion.py "<游戏目录>/logs/elytraverse" > motion.csv
 
 滚动决策的 `exploration` 在折返时为 `RETURN`，从岔口转向备选出口时为 `BRANCH`，其他时候为空。试飞未通过时可能出现 `EXPLORATION_BLOCKED`，时间或烟花余量不足时可能出现 `EXPLORATION_RESERVE`。
 
-若出发时有同一航程的成功岔路记录或种子预估提示，详细诊断的预检和滚动脚本会用 `# passage` 保存输入顺序。每行依次是岔口和出口的 X、Y、Z，共六个数。复核无需本地路线缓存或世界种子。
+预检事件 `routeHints` 记录缓存来源、预测结果、采样列数、提示数量和是否去掉提示重试。`rollingHints` 记录空中查询的时刻和结果。`routeLearned` 表示在原目标确认着陆后写入了实飞关键位置。日志不记录种子。
+
+详细诊断脚本用 `# passage` 记录出发时的提示，每行依次是入口和出口的 X、Y、Z。`# rolling` 在这六个数前加上首次提供提示的决策时刻。复核时按原时刻输入，不能把后续提示提前交给起飞预检。无需本地路线缓存或世界种子。
+
+`decision.passageTrial` 标明本次提示是否通过现场验证，未尝试时为空。`decision.boostProbe` 只在持续低速的额外试算时出现非空值。`FORWARD` 表示通过了点火及进度检查，`COAST` 表示保留已核验的滑翔。
 
 下例使用 26.2。请按摘要中的 `minecraft` 和 `mod` 选择与记录匹配的 JAR，以免角度取整或低速制动差异影响回放。
 

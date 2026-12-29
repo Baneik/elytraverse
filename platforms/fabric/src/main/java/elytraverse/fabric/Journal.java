@@ -310,6 +310,11 @@ final class Journal {
     }
 
     void observation(Map<Cell, Block> cells, int tick, Map<Column, Integer> columns) {
+        observation(cells, tick, columns, List.of());
+    }
+
+    void observation(Map<Cell, Block> cells, int tick, Map<Column, Integer> columns,
+            List<Cruise.Passage> incoming) {
         if (!tracing()) return;
         moving = true;
         var delta = new ArrayList<Scenario.Edit>();
@@ -317,13 +322,17 @@ final class Journal {
             if (!e.getValue().equals(previous.put(e.getKey(), e.getValue())))
                 delta.add(new Scenario.Edit(new Terrain.Box(e.getKey(), e.getKey()), e.getValue()));
         }
-        if (delta.isEmpty() && columns.isEmpty()) return;
+        if (delta.isEmpty() && columns.isEmpty() && incoming.isEmpty()) return;
+        var hints = List.copyOf(incoming);
         var heights = columns.isEmpty() ? Map.<Column, Integer>of() : new LinkedHashMap<>(columns);
         String file = diverted ? "diversion-observed.txt" : "observed.txt";
         submit(
                 () -> {
                     var b = new StringBuilder();
                     appendHeights(b, tick, heights);
+                    for (var hint : hints)
+                        b.append("# rolling ").append(tick).append(' ').append(vec(hint.from()))
+                                .append(' ').append(vec(hint.to())).append('\n');
                     for (var e : delta) appendEdit(b, tick, e);
                     if (observations == null) {
                         observationFile = file;

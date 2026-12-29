@@ -82,6 +82,7 @@ public final class FlightSmoke implements FabricClientGameTest {
                 enclosure(ctx, world, true, 24, Passage.LOW);
                 enclosure(ctx, world, true, 24, Passage.BENDS);
                 enclosure(ctx, world, true, 6, Passage.OPEN);
+                enclosureReturn(ctx, world);
                 return;
             }
             if (Boolean.getBoolean("elytraverse.relief")) {
@@ -841,8 +842,8 @@ public final class FlightSmoke implements FabricClientGameTest {
 
     // Repeat the same flight with and without a dimension ceiling. Only the
     // test server builds the room. The pilot receives the usual client view.
-    private static void enclosure(ClientGameTestContext ctx, TestSingleplayerContext world,
-            boolean nether, int height, Passage gate) {
+    private static void enclosureRoom(ClientGameTestContext ctx, TestSingleplayerContext world,
+            boolean nether, int height, Passage gate, int distance, int stock) {
         var dimension = nether ? Level.NETHER : Level.OVERWORLD;
         boolean mixed = height == 6;
         int width = gate == Passage.BENDS ? 32 : 16;
@@ -850,10 +851,10 @@ public final class FlightSmoke implements FabricClientGameTest {
             var level = server.getLevel(dimension);
             var p = server.getPlayerList().getPlayers().getFirst();
             var pos = new BlockPos.MutableBlockPos();
-            for (int z = -6; z <= 166; z++)
+            for (int z = -6; z <= distance + 6; z++)
                 for (int x = -width; x <= width; x++)
                     for (int y = -1; y <= height; y++) {
-                        boolean wall = z == -6 || z == 166 || Math.abs(x) == width || y == -1
+                        boolean wall = z == -6 || z == distance + 6 || Math.abs(x) == width || y == -1
                                 || y == height || gate == Passage.LOW && z >= 80 && z <= 82 && y >= 8
                                 || gate == Passage.BENDS && z >= 40 && z <= 122 && z % 40 <= 2
                                         && Math.abs(x - (z / 40 == 2 ? -16 : 16)) > 9;
@@ -863,7 +864,7 @@ public final class FlightSmoke implements FabricClientGameTest {
             p.setGameMode(GameType.SURVIVAL);
             p.teleportTo(level, .5, 64, .5, Set.of(), 0, 0, false);
             p.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.ELYTRA));
-            var stack = new ItemStack(Items.FIREWORK_ROCKET, 4);
+            var stack = new ItemStack(Items.FIREWORK_ROCKET, stock);
             stack.set(DataComponents.FIREWORKS, new Fireworks(1, List.of()));
             if (mixed) {
                 var longer = stack.copy();
@@ -883,29 +884,71 @@ public final class FlightSmoke implements FabricClientGameTest {
                         == (gate == Passage.BENDS),
                 600);
         ctx.waitTicks(20);
-        ctx.runOnClient(mc -> mc.getConnection().sendCommand("et plan 0 64 160 4"));
+    }
+
+    private static String flyEnclosure(ClientGameTestContext ctx, int goal, int stock) throws java.io.IOException {
+        ctx.runOnClient(mc -> mc.getConnection().sendCommand("et plan 0 64 " + goal + " " + stock));
         preview(ctx);
         ctx.runOnClient(mc -> mc.getConnection().sendCommand("et start"));
-        ctx.waitFor(mc -> Elytraverse.lastResult != null, 500);
+        ctx.waitFor(mc -> Elytraverse.lastResult != null, 900);
         require(ctx, "SUCCESS");
-        var file = ctx.computeOnClient(mc -> Elytraverse.lastDirectory.resolve("selected.flight"));
-        ctx.waitFor(mc -> Files.exists(file), 80);
+        var dir = ctx.computeOnClient(mc -> Elytraverse.lastDirectory);
+        ctx.waitFor(mc -> dir.equals(Journal.latest), 120);
+        return Files.readString(dir.resolve("selected.flight"));
+    }
+
+    private static void enclosure(ClientGameTestContext ctx, TestSingleplayerContext world,
+            boolean nether, int height, Passage gate) {
+        enclosureRoom(ctx, world, nether, height, gate, 160, 4);
         try {
-            var recording = Files.readString(file);
+            var recording = flyEnclosure(ctx, 160, 4);
             var end = CruiseAudit.check(recording, 1);
             if (end.result() != Replay.Result.SUCCESS || !"1111".equals(CruiseAudit.levels(recording))
                     || (height == 24 && gate == Passage.OPEN && end.requested() != 1))
                 throw new AssertionError(end);
-            if (mixed) ctx.runOnClient(mc -> {
+            if (height == 6) ctx.runOnClient(mc -> {
                 var inv = mc.player.getInventory();
                 if (Controls.level(inv.getSelectedItem()) != 3 || inv.getSelectedItem().getCount() != 4
                         || inv.getItem(9).getCount() != 4 - end.requested())
                     throw new AssertionError("tier priority or slot restore");
             });
-            System.out.println("ENCLOSURE " + dimension + " height=" + height + " gate=" + gate
+            System.out.println("ENCLOSURE " + (nether ? Level.NETHER : Level.OVERWORLD)
+                    + " height=" + height + " gate=" + gate
                     + " ticks=" + end.tick() + " rockets=" + end.requested());
         } catch (java.io.IOException e) {
             throw new AssertionError(e);
+        }
+    }
+
+    // A single continuous world, with no teleport, refill or injected hints between legs.
+    private static void enclosureReturn(ClientGameTestContext ctx, TestSingleplayerContext world) {
+        enclosureRoom(ctx, world, true, 24, Passage.OPEN, 360, 16);
+        for (int goal : new int[] {360, 0}) {
+            try {
+                var recording = flyEnclosure(ctx, goal, 8);
+                var end = CruiseAudit.check(recording, 1);
+                if (end.result() != Replay.Result.SUCCESS || Math.abs(end.position().z() - goal - .5) > .6)
+                    throw new AssertionError("enclosed round trip " + end);
+                var events = Files.readString(ctx.computeOnClient(mc -> Elytraverse.lastDirectory.resolve("events.jsonl")));
+                if (!events.contains("\"event\":\"routeLearned\""))
+                    throw new AssertionError("ordinary enclosed flight did not learn a route");
+                if (goal == 0) {
+                    if (!events.contains("\"cache\":\"REVERSE\"") && !events.contains("\"cache\":\"NEARBY_REVERSE\""))
+                        throw new AssertionError("return departure missed its outbound route");
+                    // A seed prediction can also supply updates. Require a recorded update
+                    // on the same tick as an actual mid-flight reverse cache hit.
+                    var hit = events.lines().filter(line -> line.contains("\"event\":\"rollingHints\"")
+                                    && line.contains("\"source\":\"NEARBY_REVERSE\""))
+                            .findFirst().orElseThrow(() -> new AssertionError("missing rolling return hint"));
+                    int tick = com.google.gson.JsonParser.parseString(hit).getAsJsonObject().get("tick").getAsInt();
+                    if (!recording.contains("# rolling " + tick + " "))
+                        throw new AssertionError("unrecorded return hint at " + tick);
+                }
+                System.out.println("ENCLOSURE RETURN goal=" + goal + " ticks=" + end.tick()
+                        + " rockets=" + end.requested());
+            } catch (java.io.IOException e) {
+                throw new AssertionError(e);
+            }
         }
     }
 

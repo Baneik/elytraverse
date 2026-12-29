@@ -174,6 +174,14 @@ public final class ClientChecks {
             check(cave.attempts == 1 && refused.status().equals("CORRIDOR_PREFIX"),
                     "skipping an invalid hint must not double an unsuccessful search");
         }
+        var cache = new RouteCache();
+        var trace = cache.begin(task.target().center(), task.start().position());
+        for (int x = 239; x > 0; x--) trace.sample(new Vec(x, 70, 0));
+        cache.remember(trace, RouteCache.Trip.of(task.target().center(), task.start().position()),
+                task.start().position(), List.of());
+        check(!cache.lookup(task).isEmpty()
+                && Preflight.plan(cave, task, "111", null, cache.lookup(task)).status().equals("CORRIDOR_PREFIX"),
+                "a newly sealed passage invalidates the return flight");
     }
 
     private static void routeCache() {
@@ -234,6 +242,7 @@ public final class ClientChecks {
 
     public static void main(String... args) throws Exception {
         routeCache();
+        RouteCacheChecks.run();
         wallHints();
         WallHazardChecks.run();
         FlightLogChecks.run();

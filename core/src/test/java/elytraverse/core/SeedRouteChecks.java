@@ -93,11 +93,44 @@ final class SeedRouteChecks {
 
     private static void columnBudget() {
         var columns = new HashSet<Column>();
-        var hint = SeedRoute.predict(START, START.add(new Vec(0, 0, 256)), -24, -16, (x, z) -> {
+        var result = SeedRoute.search(START, START.add(new Vec(0, 0, 256)), -24, -16, (x, z) -> {
             require(columns.add(new Column(x, z)) && columns.size() <= 2048, "column budget");
             return y -> z < 160 || z > 192;
-        });
-        require(hint.isEmpty() && columns.size() == 2048, "sealed plain " + columns.size());
+        }, false);
+        require(result.status().equals("COLUMN_LIMIT") && result.hints().isEmpty()
+                && result.columns() == 2048 && columns.size() == result.columns(), "sealed plain " + result);
+    }
+
+    private static void airborne() {
+        var goal = START.add(new Vec(0, 0, 512));
+        var result = SeedRoute.search(START, goal, -59, 319, (x, z) -> y -> y < -21, true);
+        require(result.status().equals("READY") && result.columns() > 0
+                && result.hints().getFirst().from().equals(START)
+                && result.hints().getFirst().to().y() == START.y(), "glide under low roof");
+        var ground = SeedRoute.search(START, goal, -59, 319, (x, z) -> y -> y < -21, false);
+        require(ground.status().equals("START_BLOCKED") && ground.columns() == 1, "ground clearance");
+        var near = START.add(new Vec(0, 0, 256));
+        var blocked = SeedRoute.search(START, near, -59, 319, (x, z) -> y -> z < 200, true);
+        require(blocked.status().equals("GOAL_BLOCKED") && blocked.columns() == 2, "blocked landing");
+        var sealed = SeedRoute.search(START, goal, -59, 319, (x, z) -> y -> x == -1 && z == -17, true);
+        require(sealed.status().equals("NO_ROUTE") && sealed.hints().isEmpty(), "sealed glider");
+    }
+
+    private static void rolling() {
+        var goal = START.add(new Vec(0, 0, 4096));
+        var window = new SeedRoute.Window(goal);
+        require(window.reserve(START, 1), "first airborne search");
+        require(!window.stale(START.withY(0), 20) && window.stale(START.withY(1), 20)
+                && window.stale(START, 21), "stale floor or deadline");
+        require(!window.reserve(START.add(new Vec(0, 0, 48)), 32)
+                && !window.reserve(START.add(new Vec(0, 0, 47)), 33), "rolling rate");
+        for (int i = 1; i <= 24; i++)
+            require(window.reserve(START.add(new Vec(0, 0, 48 * i)), 1 + 32 * i) == (i < 24),
+                    "flight cap " + i);
+        var approach = new SeedRoute.Window(START.add(new Vec(0, 0, 225)));
+        var finalRange = START.add(new Vec(0, 0, 1));
+        require(approach.reserve(START, 1) && approach.stale(finalRange, 2)
+                && !approach.reserve(START.add(new Vec(0, 0, 48)), 33), "release on approach");
     }
 
     private static void cancel() {
@@ -121,6 +154,8 @@ final class SeedRouteChecks {
         floors();
         bends();
         columnBudget();
+        airborne();
+        rolling();
         cancel();
     }
 
