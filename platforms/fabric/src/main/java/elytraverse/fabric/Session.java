@@ -1433,7 +1433,11 @@ final class Session {
             if (hint != null) {
                 var a = hint.first();
                 var b = hint.last();
-                notifyPlayer(mc, tr("chat.wall", a.x(), a.y(), a.z(), b.x(), b.y(), b.z(), hint.blocks()));
+                var bend = hint.bend();
+                if (bend == null) notifyPlayer(mc, tr("chat.wall",
+                        a.x(), a.y(), a.z(), b.x(), b.y(), b.z(), hint.blocks()));
+                else notifyPlayer(mc, tr("chat.wall_bend", a.x(), a.y(), a.z(),
+                        bend.x(), bend.z(), b.x(), b.z(), hint.blocks()));
             }
         }
     }

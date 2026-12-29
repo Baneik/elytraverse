@@ -3,6 +3,8 @@ package elytraverse.client;
 import elytraverse.core.Terrain.Cell;
 import elytraverse.core.Vec;
 
+import java.util.HashSet;
+
 import static elytraverse.client.WallHint.Material.*;
 
 final class WallHazardChecks {
@@ -19,7 +21,42 @@ final class WallHazardChecks {
         });
     }
 
+    // The destination gallery is offset in both axes. The cheapest entrance
+    // passes under three low blocks before turning into the gallery.
+    private static WallHint offset(int start, boolean straight, Cell hazard) {
+        var reads = new HashSet<Cell>();
+        return WallHint.find(FEET, GOAL, c -> {
+            if (!reads.add(c) || reads.size() > 8192) throw new AssertionError("unbounded survey");
+            if (c.equals(hazard)) return OTHER;
+            if (c.y() < 64) return ROCK;
+            if (c.z() == 0 && (c.x() <= 0 || straight && c.x() >= 6)) return AIR;
+            if (c.x() == 3 && (c.z() >= start || c.y() == 64)) return AIR;
+            return ROCK;
+        });
+    }
+
+    private static void connections() {
+        var corner = new Cell(3, 64, 0);
+        var cut = offset(3, false, null);
+        if (cut == null || !cut.first().equals(new Cell(1, 64, 0)) || !corner.equals(cut.bend())
+                || !cut.last().equals(new Cell(3, 64, 2)) || cut.blocks() != 7)
+            throw new AssertionError("one bend through a thinner opening " + cut);
+        if (!cut.equals(offset(3, true, null))) throw new AssertionError("prefer fewer blocks over a straight cut");
+        if (offset(4, false, null) == null || offset(5, false, null) != null)
+            throw new AssertionError("both arms share the six-column limit");
+        if (offset(3, false, new Cell(2, 65, 1)) != null)
+            throw new AssertionError("hazard on the inside of a turn");
+
+        var pocket = WallHint.find(FEET, GOAL, c -> {
+            if (c.y() < 64) return ROCK;
+            boolean room = c.x() >= 3 && c.x() <= 4 && c.z() >= 0 && c.z() <= 1;
+            return room || c.x() <= 0 && c.z() == 0 ? AIR : ROCK;
+        });
+        if (pocket != null) throw new AssertionError("sealed two-by-two pocket");
+    }
+
     static void run() {
+        connections();
         var full = new WallHint(new Cell(2, 64, 0), new Cell(7, 64, 0), 6);
         if (!full.equals(find(FEET, 6, null)) || find(FEET, 7, null) != null)
             throw new AssertionError("six head-height blocks at the excavation limit");

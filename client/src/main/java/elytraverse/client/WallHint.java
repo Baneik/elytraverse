@@ -9,11 +9,16 @@ import java.util.*;
 import java.util.function.Function;
 
 /** A local, level walking connection for the player to inspect after landing. */
-public record WallHint(Cell first, Cell last, int blocks) {
+public record WallHint(Cell first, Cell last, int blocks, Cell bend) {
     public enum Material { AIR, ROCK, OTHER }
 
     private static final int RADIUS = 16, LENGTH = 6;
+    private static final int MIN_EXIT_AREA = 8, READ_LIMIT = 8192;
     private static final int[] DX = {1, 0, -1, 0}, DZ = {0, 1, 0, -1};
+
+    public WallHint(Cell first, Cell last, int blocks) {
+        this(first, last, blocks, null);
+    }
 
     private static Cell step(Cell from, int direction, int n) {
         return new Cell(from.x() + n * DX[direction], from.y(), from.z() + n * DZ[direction]);
@@ -30,62 +35,96 @@ public record WallHint(Cell first, Cell last, int blocks) {
         double support = rint(feet.y());
         if (!FlightMonitor.atLandingHeight(feet.y(), support)) return null;
         var origin = new Cell((int) floor(feet.x()), (int) support, (int) floor(feet.z()));
-        var view = new View(read);
+        var view = new View(read, goal);
         if (!view.stand(origin)) return null;
         // Finish the flood first so a pillar with an easy walk around it
         // cannot win a shortest-wall comparison.
-        var reached = new LinkedHashSet<Cell>();
-        var queue = new ArrayDeque<Cell>();
-        reached.add(origin);
-        queue.add(origin);
-        while (!queue.isEmpty()) {
-            var p = queue.remove();
-            for (int dir = 0; dir < 4; dir++) {
-                var q = step(p, dir, 1);
-                if (abs(q.x() - origin.x()) + abs(q.z() - origin.z()) > RADIUS + LENGTH + 1
-                        || reached.contains(q) || !view.stand(q)) continue;
-                reached.add(q);
-                queue.add(q);
-            }
-        }
-
-        WallHint best = null;
-        double bestDistance = Double.POSITIVE_INFINITY;
-        for (var p : reached) {
+        view.flood(origin, view.reached, RADIUS + LENGTH + 1, Integer.MAX_VALUE);
+        double initial = distance(origin, goal);
+        for (var p : view.reached) {
             if (abs(p.x() - origin.x()) + abs(p.z() - origin.z()) > RADIUS) continue;
+            double startDistance = min(distance(p, goal), initial);
             for (int dir = 0; dir < 4; dir++) {
                 var first = step(p, dir, 1);
-                if (reached.contains(first) || distance(first, goal) >= distance(p, goal)) continue;
-                int blocks = 0;
-                for (int i = 1; i <= LENGTH + 1; i++) {
-                    var q = step(p, dir, i);
-                    int cost = view.cost(q);
-                    if (cost < 0) break;
-                    if (cost > 0) {
-                        blocks += cost;
-                        if (best != null && blocks > best.blocks) break;
-                        continue;
-                    }
-                    double left = distance(q, goal);
-                    if (blocks > 0 && !reached.contains(q) && left < distance(origin, goal)
-                            && view.stand(step(q, dir, 1))
-                            && (best == null || blocks < best.blocks || blocks == best.blocks && left < bestDistance)) {
-                        best = new WallHint(first, step(p, dir, i - 1), blocks);
-                        bestDistance = left;
-                    }
-                    break;
-                }
+                if (!view.reached.contains(first))
+                    view.scan(first, p, dir, null, LENGTH, 0, startDistance);
             }
         }
-        return best;
+        return view.best;
     }
 
     private static final class View {
         private final Map<Cell, Material> seen = new HashMap<>();
+        private final Map<Cell, Integer> costs = new HashMap<>();
+        private final Set<Cell> reached = new LinkedHashSet<>();
         private final Function<Cell, Material> read;
+        private final Vec goal;
+        private WallHint best;
+        private double bestDistance;
 
-        View(Function<Cell, Material> read) {
-            this.read = read;
+        View(Function<Cell, Material> read, Vec goal) {
+            this.read = cell -> seen.size() < READ_LIMIT ? read.apply(cell) : Material.OTHER;
+            this.goal = goal;
+        }
+
+        private void flood(Cell start, Set<Cell> area, int radius, int limit) {
+            var queue = new ArrayDeque<Cell>();
+            area.add(start);
+            queue.add(start);
+            while (!queue.isEmpty()) {
+                var p = queue.remove();
+                for (int dir = 0; dir < 4; dir++) {
+                    var q = step(p, dir, 1);
+                    if (abs(q.x() - start.x()) + abs(q.z() - start.z()) > radius
+                            || area.contains(q) || !stand(q)) continue;
+                    area.add(q);
+                    if (area.size() == limit) return;
+                    queue.add(q);
+                }
+            }
+        }
+
+        private boolean opening(Cell exit, int dir) {
+            if (reached.contains(exit) || !stand(step(exit, dir, 1))) return false;
+            // Two clear columns alone can be a sealed alcove. Stop as soon
+            // as the far side has a small, independently walkable area.
+            var area = new HashSet<Cell>();
+            flood(exit, area, MIN_EXIT_AREA - 1, MIN_EXIT_AREA);
+            return area.size() >= MIN_EXIT_AREA && Collections.disjoint(area, reached);
+        }
+
+        // Enumerate straight cuts and at most one right-angle turn. Both arms
+        // share the same length budget; the corner is charged only once.
+        private void scan(Cell first, Cell p, int dir, Cell bend, int remaining, int blocks,
+                double startDistance) {
+            for (int i = 0; i <= remaining; i++) {
+                var q = step(p, dir, 1);
+                int extra = cost(q);
+                if (extra < 0) return;
+                if (extra == 0) {
+                    if (i == 0) return;
+                    double left = distance(q, goal);
+                    if (left < startDistance && better(blocks, bend, left) && opening(q, dir)) {
+                        best = new WallHint(first, p, blocks, bend);
+                        bestDistance = left;
+                    }
+                    return;
+                }
+                blocks += extra;
+                if (i == remaining || best != null && blocks > best.blocks) return;
+                if (bend == null && i + 1 < remaining) {
+                    scan(first, q, (dir + 1) % 4, q, remaining - i - 1, blocks, startDistance);
+                    scan(first, q, (dir + 3) % 4, q, remaining - i - 1, blocks, startDistance);
+                }
+                p = q;
+            }
+        }
+
+        private boolean better(int blocks, Cell bend, double left) {
+            if (best == null) return true;
+            if (blocks != best.blocks) return blocks < best.blocks;
+            if ((bend == null) != (best.bend == null)) return bend == null;
+            return left < bestDistance;
         }
 
         private Material at(Cell c, int dy) {
@@ -93,12 +132,16 @@ public record WallHint(Cell first, Cell last, int blocks) {
         }
 
         private boolean stand(Cell c) {
-            return at(c, 0) == Material.AIR && at(c, 1) == Material.AIR && cost(c) == 0;
+            return cost(c) == 0;
+        }
+
+        private int cost(Cell c) {
+            return costs.computeIfAbsent(c, this::inspect);
         }
 
         // The player also stands at the entrance and walks clear of the exit.
         // Check their surroundings as strictly as the cells being excavated.
-        private int cost(Cell c) {
+        private int inspect(Cell c) {
             if (at(c, -1) != Material.ROCK) return -1;
             // A short air gap leaves the walkway exposed to the block above it.
             if (at(c, 2) == Material.AIR && at(c, 3) == Material.OTHER) return -1;

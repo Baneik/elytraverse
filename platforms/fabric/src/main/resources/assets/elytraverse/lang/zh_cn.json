@@ -155,6 +155,7 @@
   "elytraverse.chat.destination": "目标脚底 (%s, %s, %s) · 水平 %s 格",
   "elytraverse.chat.nearby": "目标无法站立，改在附近备降 · %s",
   "elytraverse.chat.divert": "正在备降 · %s",
+  "elytraverse.chat.wall_bend": "附近薄墙 · 脚底格 [%s, %s, %s]，同一高度至 X/Z [%s, %s] 转弯，再到 [%s, %s]，约需挖 %s 块。请先检查岩浆和落石，出口未必通往目标。",
   "elytraverse.chat.wall": "附近薄墙 · 脚底格 [%s, %s, %s] 至 [%s, %s, %s]，两格高步道约需挖 %s 块。请先检查岩浆和落石，另一侧未必通往目标。",
   "elytraverse.chat.record": "只记录，不操控。%s 结束记录",
   "elytraverse.chat.scan": "正在读取已加载的地形，请保持静止。%s 取消",
