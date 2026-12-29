@@ -386,13 +386,25 @@ public final class Cruise {
         }
         var sim = new Replay(task, sky);
         var route = cycleFloor == null ? null : new Endurance(task, cycleFloor);
+        // An unobserved destination still needs an open-air estimate. Advance
+        // the known bends on a copy or the first waypoint will keep pulling
+        // the estimate back long after it should have left the tunnel.
+        var estimator = maze == null ? this : new Cruise(this, sky);
         // Charge the outbound leg even when it initially points away from the goal.
         var launch = exit == null ? null : exit.withBurn(minimumBurn(0));
         var f = sim.initial();
         int ignition = -1000;
         while (f.result() == Replay.Result.RUNNING) {
             double distance = task.target().distance(f.position());
-            if (distance < 1
+            if (estimator.maze != null) {
+                estimator.frame = f;
+                if (estimator.atMazeExit() || !estimator.advanceMaze()) {
+                    estimator.maze = null;
+                    estimator.corridor = null;
+                    estimator.ceiling = Double.POSITIVE_INFINITY;
+                } else estimator.corridor.ahead(f.position(), true);
+            }
+            if (estimator.maze == null && distance < 1
                     && f.position().y() > task.target().center().y() + 1) {
                 int ticks =
                         f.tick()
@@ -418,7 +430,7 @@ public final class Cruise {
                 boolean climb = f.mode() == Mode.GLIDE && distance <= APPROACH_RADIUS
                         && f.position().y() < task.target().center().y() && f.velocity().y() <= 0
                         && canIgnite(f);
-                c = guide(f, climb ? Power.BOOST : Power.AUTO, 0, MANEUVER_PITCH, Relief.CLEAR);
+                c = estimator.guide(f, climb ? Power.BOOST : Power.AUTO, 0, MANEUVER_PITCH, Relief.CLEAR);
             }
             if (c.actions().contains(IGNITE)) ignition = f.tick() + 1;
             int age = f.tick() + 1 - ignition;
