@@ -628,6 +628,8 @@ final class CruiseChecks {
         EnclosureStudy.check();
         ExplorationChecks.check();
         BranchChecks.check();
+        CoastChecks.check();
+        RecoveryLandingChecks.check();
         PassageStudy.check();
         ApproachStudy.check();
         onset();

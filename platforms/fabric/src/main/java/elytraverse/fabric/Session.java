@@ -55,6 +55,8 @@ final class Session {
     private boolean blockedPassage;
     private boolean nearby;
     private int divertedAt, nextReserveCheck;
+    private String coastTrigger;
+    private int nextRecoveryCheck;
     private Map<Terrain.Cell, Terrain.Block> observed = new LinkedHashMap<>();
     private Map<Terrain.Column, Integer> heights = new LinkedHashMap<>();
     private Preflight prepared;
@@ -334,7 +336,8 @@ final class Session {
         long start = System.nanoTime();
         var display = Settings.INSTANCE;
         boolean reused = prepared != null;
-        var d = reused ? prepared.decision() : cruise.decide(display.showRoute && display.trail != 4, diversion != null);
+        var d = reused ? prepared.decision()
+                : cruise.decideLive(display.showRoute && display.trail != 4, diversion != null);
         prepared = null;
         if (!d.preview().isEmpty()) preview = new FlightPolicy.Path(List.of(), d.preview());
         evidence = d.evidence();
@@ -399,18 +402,22 @@ final class Session {
         }
         boolean recover = diversion == null && before.gliding()
                 && !before.grounded() && current().mode() == Mode.GLIDE;
+        if (recover && cruise.recovering() && cruise.awaitingCoast())
+            log.event("coast", "tick", t + 1, "trigger", coastTrigger, "status", d.status(), "work", d.work());
         if (d.command() == null) {
-            if (recover && cruise.awaitingCoast()) {
+            if (recover && !cruise.recovering() && cruise.awaitingCoast()) {
                 var hold = cruise.waitForCoast();
                 totalWork += hold.work();
                 log.observation(observed, t + 1);
                 log.event("coast", "tick", t + 1, "trigger", d.status(),
                         "status", hold.status(), "work", hold.work());
                 if (hold.command() != null) {
+                    coastTrigger = d.status();
+                    candidate = null;
                     preview = new FlightPolicy.Path(List.of(), List.of());
                     return hold.command();
                 }
-            } else if (recover) {
+            } else if (recover && !cruise.awaitingCoast()) {
                 if (!nearby && invalidPad(d.status()) && tryNearby(d.status(),
                         new Terrain(task.known(), c -> observed.computeIfAbsent(c, survey::read))))
                     return update();
@@ -418,6 +425,24 @@ final class Session {
             }
             stop("PREFIX_" + d.status());
             return null;
+        }
+        if (recover && cruise.recovering()) {
+            // Do not use a predicted burnout to select a pad. After the
+            // measured coast, keep a viable unpowered arrival. Otherwise
+            // try the local ground before following another short prefix.
+            if (!cruise.awaitingCoast() && t >= nextRecoveryCheck) {
+                nextRecoveryCheck = t + 10;
+                int life = availableLife();
+                int left = Diversion.remaining(task, current(), life);
+                if (needsLanding(life, left)) {
+                    if (divert(coastTrigger)) return update();
+                    if (left <= 80) {
+                        stop("PREFIX_WING_RESERVE");
+                        return null;
+                    }
+                }
+            }
+            return d.command();
         }
         boolean ignite = d.command().actions().contains(Action.IGNITE);
         if (recover && cruise.seekAlternate() && divert("ROUTE_RESERVE")) return update();
@@ -453,8 +478,14 @@ final class Session {
         if (Diversion.remaining(task, current(), wings(player)) > warning) return false;
         int life = availableLife();
         int left = Diversion.remaining(task, current(), life);
-        if (left > warning || cruise.hasLandingWithin(left)) return false;
+        if (left > warning) return false;
         nextReserveCheck = t + 20;
+        return needsLanding(life, left);
+    }
+
+    private boolean needsLanding(int life, int left) {
+        int t = current().tick();
+        if (cruise.hasLandingWithin(left)) return false;
         if (!seen || left < task.glideTicks() + 22) return true;
         var proof = Diversion.destination(task, current(), glideState(), life,
                 c -> observed.computeIfAbsent(c, survey::read));
@@ -497,7 +528,11 @@ final class Session {
         var sites = Diversion.nearby(map, original.center(), position(player));
         if (sites.isEmpty()) return false;
         int count = survey.count - (moving ? current().requested() : 0);
-        if (moving && (count == 0 || !supply.reconcile(player.getInventory())))
+        // A known bad pad can be replaced after burnout by a fresh, validated
+        // departure near the original goal. A lost route cannot authorize
+        // another powered attempt, even if the pad subsequently changes.
+        boolean emergency = coastTrigger != null && !invalidPad(coastTrigger);
+        if (moving && (emergency || count == 0 || !supply.reconcile(player.getInventory())))
             return divert(reason, sites);
         String suffix = moving ? supply.levels() : levels;
         if (count != suffix.length()) return false;
@@ -729,7 +764,8 @@ final class Session {
     }
 
     boolean canRedirect() {
-        return automatic() && flying() && diversion == null && current().mode() == Mode.GLIDE;
+        return automatic() && flying() && diversion == null && (cruise == null || !cruise.recovering())
+                && current().mode() == Mode.GLIDE;
     }
 
     void redirect(Place next) {
@@ -829,6 +865,8 @@ final class Session {
         cursor = null;
         policy = null;
         nextReserveCheck = 0;
+        coastTrigger = null;
+        nextRecoveryCheck = 0;
         totalWork = 0;
         targetEvent(proposal.target, suffix.length(), true);
         prepare(probe);
@@ -1234,7 +1272,8 @@ final class Session {
     }
 
     String stage() {
-        if (diverting()) return tr("stage.divert");
+        if (diverting() || cruise != null && cruise.recovering() && cruise.awaitingCoast())
+            return tr("stage.divert");
         if (cruise != null && current().mode() == Mode.GLIDE && cruise.phase() != null)
             return switch (cruise.phase()) {
                 case CLIMB -> tr("stage.climb");

@@ -141,8 +141,8 @@ public final class CruiseAudit {
             int tick = real.tick() + 1;
             if (heights != null) heights.tick = tick == 1 ? 0 : tick;
             reveal(input, tick, cells);
-            var choice = pilot.decide(false, Diversion.recordedAlternate(task));
-            if (choice.command() == null && pilot.awaitingCoast()
+            var choice = pilot.decideLive(false, Diversion.recordedAlternate(task));
+            if (choice.command() == null && !pilot.recovering() && pilot.awaitingCoast()
                     && pilot.frame().mode() == Scenario.Mode.GLIDE)
                 choice = pilot.waitForCoast();
             // An explicitly recorded UNKNOWN is a legitimate observation.

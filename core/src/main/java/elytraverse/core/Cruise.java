@@ -21,6 +21,7 @@ public final class Cruise {
     private Replay.Frame frame;
     private int ignitionHoldUntil;
     private int lateTicks;
+    private boolean recovering;
     private static final int MAX_ONSET_DELAY = 10;
     private Relief ridge = Relief.CLEAR;
     private double ceiling = Double.POSITIVE_INFINITY;
@@ -170,6 +171,7 @@ public final class Cruise {
         endurance = null;
         startDistance = source.startDistance;
         frame = source.frame;
+        recovering = source.recovering;
         ignitionHoldUntil = source.ignitionHoldUntil;
         current = new Next(source.current.world.fork(view), frame, null);
         if (source.corridor != null) corridor = source.corridor.copy();
@@ -402,6 +404,9 @@ public final class Cruise {
     }
 
     private int remainingRockets(Replay.Frame f) {
+        // Once a forced coast is committed, preserve the actual inventory and
+        // request count for the observer, but authorize no further ignition.
+        if (recovering) return 0;
         return min(f.available(), task.limits().rockets() - f.requested());
     }
 
@@ -870,7 +875,7 @@ public final class Cruise {
             // Expiry is only observed after the move. Both branches must still share
             // this command, then the coasting branch can turn back toward the goal.
             boolean maneuver = i < duration || extended && f.boostLeft() > 0;
-            var c = i == 0 || alt == HOLD ? first
+            var c = i == 0 ? first : alt == HOLD ? bridge.at(f.tick())
                     : guide(f, Power.COAST, maneuver ? alt : follow, climbPitch, ridge);
             if (alt == EXIT && c.actions().contains(IGNITE)
                     && (!canIgnite(f) || mayLeaveOwner(f.velocity().scale(Plan.DELAY)))) {
@@ -950,6 +955,47 @@ public final class Cruise {
         return frame.awaitingThrust() || frame.boostLeft() > 0 || frame.tick() < ignitionHoldUntil;
     }
 
+    public boolean recovering() {
+        return recovering;
+    }
+
+    // Both the client and the audit use this entry point after a failed route
+    // has committed to a verified coast. If the turn closes, a fully checked
+    // continuation of the original glide is still preferable to a handoff.
+    public Decision decideLive(boolean preview, boolean wholeRoute) {
+        if (!recovering) return decide(preview, wholeRoute);
+        int coastWork = 0;
+        if (awaitingCoast() && frame.mode() == Mode.GLIDE) {
+            var hold = waitForCoast();
+            if (hold.command() != null || !hold.status().equals("COAST_BLOCKED")) return hold;
+            coastWork = hold.work();
+        }
+        var d = decide(preview, wholeRoute);
+        if (d.command() != null && d.command().actions().contains(IGNITE)) d = failed("COAST_BLOCKED", null);
+        return new Decision(d.status(), d.command(), d.preview(), d.work() + coastWork,
+                d.targetKnown(), d.ignitionDeferred(), d.evidence());
+    }
+
+    private record Bridge(Control first, int pivot, Control second) {
+        Control at(int tick) {
+            return tick < pivot ? first : second;
+        }
+    }
+
+    private Bridge bridge;
+
+    private Decision tryBridge(Bridge candidate, int horizon) {
+        bridge = candidate;
+        nominal = alternative = null;
+        var command = bridge.at(frame.tick());
+        if (!check(current, horizon, HOLD, horizon, 0, command, null)) {
+            bridge = null;
+            return null;
+        }
+        recovering = true;
+        return new Decision("COAST_WAIT", command, List.of(), steps, seen, false, null);
+    }
+
     // After losing a goal, bridge only the outstanding rocket window. A
     // landing proof must start from the actual unpowered successor, not a
     // guessed burnout. Never authorize another rocket or a touchdown here.
@@ -966,12 +1012,26 @@ public final class Cruise {
         steps = 0;
         extended = false;
         arrival = List.of();
+        // Preserve the original turn time across observations. Computing a
+        // fresh reverse bearing each tick would repeatedly undo the brake.
+        if (bridge != null) {
+            var next = tryBridge(bridge, horizon);
+            if (next != null) return next;
+        }
+        if (frame.boostLeft() > 1 && frame.velocity().horizontal() > BOOST_SPEED) {
+            // A straight burn may hit either end of a short chamber. Use
+            // the space behind us before turning back into the cleared lane.
+            var brake = new Control(1, look(heading + PI, 0), Set.of());
+            var release = new Control(1, look(heading, 0), Set.of());
+            int pivot = frame.tick() + min(CLEARANCE_TICKS, frame.boostLeft() / 2);
+            var next = tryBridge(new Bridge(brake, pivot, release), horizon);
+            if (next != null) return next;
+        }
         for (int turn : CLIMB_TURNS) {
             for (int pitch : new int[] {0, -25, 25}) {
-                nominal = alternative = null;
                 var c = new Control(1, look(heading + turn * PI / 4, pitch), Set.of());
-                if (check(current, horizon, HOLD, horizon, 0, c, null))
-                    return new Decision("COAST_WAIT", c, List.of(), steps, seen, false, null);
+                var next = tryBridge(new Bridge(c, frame.tick(), c), horizon);
+                if (next != null) return next;
                 if (steps >= SEARCH_LIMIT) return failed("COAST_BLOCKED", null);
             }
         }

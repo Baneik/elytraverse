@@ -137,11 +137,26 @@ public final class Diversion {
         if (ticks < original.glideTicks() + 22) return new Search("NO_RESERVE", 0, 0, 0, null);
         var map = new Terrain(original.known(), read);
         var brake = actual.position().add(actual.velocity().withY(0).scale(Cruise.BRAKING_TICKS));
+        int bottom = original.known().min().y();
+        List<Site> inner = List.of();
         int work = 0, tried = 0, candidates = 0;
         // A clear pad can still be unreachable. Share one proof budget across rings.
-        for (int radius = 8; radius <= 64; radius *= 2) {
-            var sites = preferred.isEmpty()
-                    ? ring(map, brake, original.known().min().y(), radius) : preferred;
+        for (int radius : new int[] {8, 2, 16, 32, 64}) {
+            List<Site> sites;
+            if (!preferred.isEmpty()) sites = preferred;
+            else if (radius == 2) {
+                // The first grid is four blocks apart. Before widening the
+                // search, look between its samples for a small ledge beneath
+                // the glider or its projected braking point.
+                int localBottom = max(bottom, (int) floor(brake.y()) - 48);
+                var ledges = new LinkedHashSet<>(ring(map, actual.position(), localBottom, radius));
+                ledges.addAll(ring(map, brake, localBottom, radius));
+                ledges.removeAll(inner);
+                sites = ledges.stream().limit(2).toList();
+            } else {
+                sites = ring(map, brake, bottom, radius);
+                if (radius == 8) inner = sites;
+            }
             candidates += sites.size();
             for (var site : sites) {
                 tried++;
