@@ -28,6 +28,67 @@ def dot(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
+def velocity_flip(before, actual):
+    # A rocket changes velocity after displacement. Use the two measured
+    # velocities from the same tick, never a difference of positions.
+    if not before.get("v") or not actual.get("v"):
+        return None
+    v = tuple(before["v"][k] for k in "xyz")
+    w = tuple(actual["v"][k] for k in "xyz")
+    return min(math.hypot(*v), math.hypot(*w)) > .15 and dot(v, w) <= 0
+
+
+def repeated_yaw(yaw):
+    """Three round trips, with each 90-degree turn used at most once."""
+    def angle(i, j):
+        return abs(math.remainder(yaw[i] - yaw[j], 360))
+
+    # Accept the earliest finish. The final heading can start the next
+    # round trip, but the turn into that heading cannot be reused.
+    start = count = 0
+    for end in range(2, len(yaw)):
+        if angle(end, end - 1) < 90:
+            continue
+        for turn in range(max(start + 1, end - 3), end):
+            if angle(turn, turn - 1) >= 90 and angle(end, turn - 1) <= 35:
+                count += 1
+                start = end
+                break
+    return count >= 3
+
+
+def oscillations(ticks):
+    """Count overlapping ten-tick windows and report their inclusive flight ticks."""
+    stats = dict(strict_windows=0, strict_first="", strict_last="", strict_evaluated=0,
+                 velocity_flips90=0)
+    window = deque(maxlen=10)
+    for tick, b, a, flip in ticks:
+        if a.mode == "LANDING" or a.mode == "GROUND" and b.mode != "GROUND":
+            break
+        if b.mode != "GLIDE" or a.mode != "GLIDE" or a.tick != b.tick + 1 or flip is None:
+            window.clear()
+            continue
+        if window:
+            last, _, prev, _ = window[-1]
+            if tick != last + 1 or prev[:5] != b[:5]:
+                window.clear()
+        stats["velocity_flips90"] += flip
+        window.append((tick, b, a, flip))
+        if len(window) < window.maxlen:
+            continue
+        stats["strict_evaluated"] += 1
+        # Compare the pre-move positions of the first and tenth tick.
+        first, origin, _, _ = window[0]
+        if math.dist(origin[2:5], b[2:5]) > 2 or sum(row[3] for row in window) < 2:
+            continue
+        if repeated_yaw([row[2].yaw for row in window]):
+            if not stats["strict_windows"]:
+                stats["strict_first"] = first
+            stats["strict_last"] = tick
+            stats["strict_windows"] += 1
+    return stats
+
+
 def measure(pairs):
     """Classify by distance at tick entry. Overhead is a subset of near.
     Ground starts enter cruise on the first observed coast after boost.
@@ -134,7 +195,7 @@ def events(path):
                      data["look"]["yaw"], data["look"]["pitch"], power)
 
     goal = last = None
-    pairs = []
+    ticks = []
     status = "INCOMPLETE"
     with path.open(encoding="utf-8") as f:
         for line in f:
@@ -147,11 +208,16 @@ def events(path):
                 goal = e["goal"]["center"]
             elif e["event"] == "tick" and goal:
                 power = {"BOOST": 1, "COAST": 0}.get((e.get("physics") or {}).get("inferred"))
-                pairs.append((sample(e["before"], last), sample(e["actual"], power)))
+                b, a = e["before"], e["actual"]
+                ticks.append((e.get("tick", len(ticks) + 1), sample(b, last), sample(a, power),
+                              velocity_flip(b, a)))
                 last = power
             elif e["event"] == "end":
                 status = e["reason"]
-    return dict(status=status, **measure(pairs)) if goal is not None else None
+    if goal is None:
+        return None
+    pairs = ((b, a) for _, b, a, _ in ticks)
+    return dict(status=status, **measure(pairs), **oscillations(ticks))
 
 
 def main():
