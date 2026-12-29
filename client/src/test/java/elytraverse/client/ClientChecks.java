@@ -5,6 +5,7 @@ import elytraverse.core.Terrain.*;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -59,7 +60,10 @@ public final class ClientChecks {
                 limits 8580 1 0.35 0.2
                 """);
         var roof = new Roof();
-        var preview = Preflight.plan(roof, task, "1", null);
+        var cache = new RouteCache();
+        var hints = List.of(new Cruise.Passage(new Vec(.5, 70, .5), new Vec(30, 71, 80)));
+        cache.remember(task, hints);
+        var preview = Preflight.plan(roof, task, "1", null, cache.lookup(task));
         check(preview.status().equals("PREFIX") && preview.recheck(roof, "1", null) == preview,
                 "reuse unchanged departure");
         roof.closed = true;
@@ -68,6 +72,7 @@ public final class ClientChecks {
                 && checked.estimate().equals(Preflight.plan(roof, task, "1", null).estimate()),
                 "a clear jump cannot override a failed fuel recheck");
         check(checked.task().target().equals(preview.landing()), "keep the locked landing height");
+        check(checked.pilot().suggestions().equals(hints), "retain hints when rechecking changed terrain");
     }
 
     private static void nearbyGlide() {
@@ -120,16 +125,31 @@ public final class ClientChecks {
     private static void routeCache() {
         var cache = new RouteCache();
         var task = trip(0, 64, 420);
-        var hints = List.of(new Cruise.Passage(new Vec(0, 70, 0), new Vec(80, 71, 36)));
-        cache.remember(task, hints);
-        check(cache.lookup(task).equals(hints), "reuse completed trip");
+        var learned = new ArrayList<Cruise.Passage>();
+        for (int i = 0; i < 4; i++)
+            learned.add(new Cruise.Passage(new Vec(i * 100, 70, 0), new Vec(i * 100 + 80, 71, 36)));
+        var hints = List.copyOf(learned.subList(0, 3));
+        cache.remember(RouteCache.Trip.of(new Vec(.8, 64, .1), new Vec(420.5, 64, .5)), learned);
+        learned.clear();
+        check(cache.lookup(task).equals(hints), "keep only the first three hints in travel order");
+        cache.remember(task, List.of());
+        check(cache.lookup(task).equals(hints), "a replay without new detours retains its hints");
+        check(RouteCache.Trip.of(new Vec(-.1, 64, -.5), new Vec(-1.1, -3.5, .5)).equals(
+                new RouteCache.Trip(new Cell(-1, 64, -1), new Cell(-2, -4, 0))), "floor negative coordinates");
         check(cache.lookup(trip(420, 64, 0)).isEmpty(), "return flight is independent");
         check(cache.lookup(trip(0, 96, 420)).isEmpty(), "same column, different floor");
+        check(cache.lookup(trip(0, 64, 421)).isEmpty(), "different destination");
+        var lower = task.withTarget(new Scenario.Target("pad", new Vec(420, 63.5, 0), .6, 0));
+        check(cache.lookup(lower).isEmpty(), "a lower landing does not change the requested trip key");
         check(new RouteCache().lookup(task).isEmpty(), "new level, empty route cache");
         for (int i = 1; i < 128; i++) cache.remember(trip(i, 64, 420), hints);
         check(cache.lookup(task).equals(hints), "recent trip");
+        var replacement = List.of(hints.getLast());
+        cache.remember(trip(2, 64, 420), replacement);
+        check(cache.lookup(trip(1, 64, 420)).equals(hints), "updating an entry does not evict another");
         cache.remember(trip(128, 64, 420), hints);
-        check(cache.lookup(trip(1, 64, 420)).isEmpty() && cache.lookup(task).equals(hints), "evict oldest");
+        check(cache.lookup(trip(3, 64, 420)).isEmpty() && cache.lookup(task).equals(hints)
+                && cache.lookup(trip(2, 64, 420)).equals(replacement), "evict least recently used trip");
     }
 
     private static void wallHints() {

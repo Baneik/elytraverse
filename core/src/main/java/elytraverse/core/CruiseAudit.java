@@ -30,7 +30,7 @@ public final class CruiseAudit {
         var hints = new ArrayList<Cruise.Passage>();
         while (match.find()) {
             String[] fields = match.group(1).strip().split("\\h+");
-            if (fields.length != 6 || hints.size() >= Exploration.MAX_RETURNS)
+            if (fields.length != 6 || hints.size() >= Cruise.MAX_PASSAGES)
                 throw new IllegalArgumentException("invalid passage");
             hints.add(new Cruise.Passage(point(fields, 0), point(fields, 3)));
         }

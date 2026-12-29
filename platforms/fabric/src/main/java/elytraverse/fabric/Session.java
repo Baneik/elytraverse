@@ -1,6 +1,7 @@
 package elytraverse.fabric;
 
 import elytraverse.client.Place;
+import elytraverse.client.RouteCache;
 import elytraverse.client.WallHint;
 import elytraverse.core.Cruise;
 import elytraverse.core.Diversion;
@@ -1163,7 +1164,8 @@ final class Session {
         if (frame.result() == Replay.Result.SUCCESS && stable >= 20) {
             if (!diverting() && cruise != null && mc.level == world) {
                 var places = Places.get(mc);
-                if (places != null) places.routes.remember(task, cruise.learned());
+                if (places != null) places.routes.remember(
+                        RouteCache.Trip.of(survey.start.position(), survey.target.center()), cruise.learned());
             }
             stop(diverting() ? "DIVERTED" : "SUCCESS");
             return;

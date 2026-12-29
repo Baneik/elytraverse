@@ -10,15 +10,22 @@ import java.util.List;
 
 /** One loaded world only. A return trip is a different key. */
 public final class RouteCache {
-    private record Trip(Cell start, Cell goal) {}
+    private static final int MAX_TRIPS = 128;
+
+    public record Trip(Cell start, Cell goal) {
+        public static Trip of(Vec start, Vec goal) {
+            return new Trip(cell(start), cell(goal));
+        }
+    }
+
     private final LinkedHashMap<Trip, List<Cruise.Passage>> routes = new LinkedHashMap<>(16, .75f, true);
 
     private static Cell cell(Vec p) {
         return new Cell((int) Math.floor(p.x()), (int) Math.floor(p.y()), (int) Math.floor(p.z()));
     }
 
-    private static Trip trip(Scenario task) {
-        return new Trip(cell(task.start().position()), cell(task.target().center()));
+    public static Trip trip(Scenario task) {
+        return Trip.of(task.start().position(), task.target().center());
     }
 
     public List<Cruise.Passage> lookup(Scenario task) {
@@ -26,8 +33,14 @@ public final class RouteCache {
     }
 
     public void remember(Scenario task, List<Cruise.Passage> passages) {
+        remember(trip(task), passages);
+    }
+
+    public void remember(Trip trip, List<Cruise.Passage> passages) {
+        // A successful replay can avoid every reversal and learn no new passages.
         if (passages.isEmpty()) return;
-        routes.put(trip(task), List.copyOf(passages));
-        if (routes.size() > 128) routes.pollFirstEntry();
+        int count = Math.min(passages.size(), Cruise.MAX_PASSAGES);
+        routes.put(trip, List.copyOf(passages.subList(0, count)));
+        if (routes.size() > MAX_TRIPS) routes.pollFirstEntry();
     }
 }

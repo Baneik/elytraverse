@@ -247,11 +247,13 @@ public final class Cruise {
         return exploring() ? exploration.phase() : null;
     }
 
+    public static final int MAX_PASSAGES = Exploration.MAX_RETURNS;
+
     /** A directional suggestion only. Never substitute it for a block observation. */
     public record Passage(Vec from, Vec to) {}
 
     public void suggest(List<Passage> passages) {
-        if (frame.tick() != 0 || passages.size() > Exploration.MAX_RETURNS)
+        if (frame.tick() != 0 || passages.size() > MAX_PASSAGES)
             throw new IllegalArgumentException("invalid departure hints");
         hints = List.copyOf(passages);
     }
