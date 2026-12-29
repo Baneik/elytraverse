@@ -48,11 +48,29 @@ final class Maze {
     // Retry a failed flight through the same passage. A clear straight
     // sweep can hug a wall or place a bend too close to a low ceiling.
     List<Vec> smooth(List<Vec> points, Scale scale) {
-        if (reads <= 0 || points.size() < 2 || points.size() > LENGTH) return List.of();
         // On a longer arc, spaced-out samples let a turn begin earlier
         // and avoid steering towards every small recess in the wall.
         int spacing = scale == Scale.LOCAL ? 4 : 8;
         int radius = scale == Scale.LOCAL ? 4 : 6;
+        return adjust(points, spacing, radius, Double.POSITIVE_INFINITY);
+    }
+
+    // A tall shaft needs the full width of its entrance while climbing.
+    // Wait until the route turns out of the shaft to round off the bends.
+    static List<Vec> gates(Terrain map, List<Vec> points) {
+        if (points.size() < 3 || points.size() > LENGTH
+                || points.getLast().y() - points.getFirst().y() <= 36) return List.of();
+        double climb = 0;
+        for (int i = 1; i < points.size(); i++) {
+            var delta = points.get(i).add(points.get(i - 1).scale(-1));
+            climb = delta.y() >= delta.horizontal() ? climb + delta.y() : 0;
+            if (climb >= 24) return smoother(map).adjust(points, STEP, 6, points.get(i).y());
+        }
+        return List.of();
+    }
+
+    private List<Vec> adjust(List<Vec> points, int spacing, int radius, double shaft) {
+        if (reads <= 0 || points.size() < 2 || points.size() > LENGTH) return List.of();
         var path = new ArrayList<Vec>();
         path.add(points.getFirst());
         double length = 0;
@@ -77,13 +95,34 @@ final class Maze {
                 var c = path.get(i + 1);
                 // Balance wall clearance with straightening the turn. The
                 // axis probes are only a hint: sweep both new edges in full.
-                var q = center(b, radius).scale(.5).add(a.add(c).scale(.25));
+                var center = center(b, radius);
+                var q = center.scale(.5).add(a.add(c).scale(.25));
+                if (Double.isFinite(shaft)) {
+                    q = center.add(b).scale(.5);
+                    var axis = c.add(a.scale(-1));
+                    if (b.y() >= shaft && axis.y() < axis.horizontal() * .5) {
+                        // Align the exit with the next passage. Keep an
+                        // eighth of the bend plus its clearance correction.
+                        var bend = a.add(c).scale(.5).add(b.scale(-1));
+                        q = q.add(bend.scale(.875));
+                        if (points.getLast().add(b.scale(-1)).horizontal() < 12)
+                            q = q.withY(q.y() + 2);
+                    }
+                }
                 if (dist(b, q) > .1 && link(a, q) && link(q, c)) {
                     path.set(i, q);
                     length += dist(a, q);
                     moved = true;
                     continue;
                 }
+            } else if (Double.isFinite(shaft)) {
+                // A late burnout above a low approach can leave too little
+                // height to brake. Raise only the airborne aim, never the pad.
+                var higher = b.withY(b.y() + STEP);
+                if (!link(b, higher)) return List.of();
+                path.set(i, higher);
+                b = higher;
+                moved = true;
             }
             if (!link(a, b)) return List.of();
             length += dist(a, b);

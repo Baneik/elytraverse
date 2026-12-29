@@ -28,7 +28,7 @@ public final class Cruise {
     private Relief ridge = Relief.CLEAR;
     private double ceiling = Double.POSITIVE_INFINITY;
     private Launch.Exit exit;
-    private boolean lowPass;
+    private boolean lowPass, lowDeparture, mazeLaunched;
     private Corridor corridor;
     private MazeRoute maze;
     private boolean mazeFrontier;
@@ -207,6 +207,7 @@ public final class Cruise {
         anticipate = source.anticipate;
         correcting = source.correcting;
         ascending = source.ascending;
+        lowDeparture = source.lowDeparture;
         layered = source.layered;
         brakeEarly = source.brakeEarly;
         predicting = true;
@@ -613,9 +614,20 @@ public final class Cruise {
         Vec origin = anticipate ? p.add(v.scale(leadTime)) : p;
         Vec offset = following(p, d) ? corridor.aim(origin, v).add(p.scale(-1)) : null;
         boolean trackThrust = offset != null && corridor.thrustTracking();
-        // A short descending reference needs only the displacement before
-        // the next impulse. A full drift projection can put it behind us.
-        double drift = trackThrust && corridor.tracking == DIVE ? 1 : POWER_LEAD;
+        // On a short descending launch, follow the passage height instead of
+        // climbing towards cruise altitude. Hand back to ordinary descent
+        // two impulses into the burnout window, or sooner on observed expiry.
+        boolean launch = lowDeparture && maze != null && !mazeFrontier && !extending && !recovering
+                && trackThrust && corridor.tracking == DIVE && f.requested() <= 1
+                && (f.requested() == 0 || f.awaitingThrust() || f.boostLeft() > BURN_SPREAD - 2);
+        // A short approach to a shaft still needs the full drift correction
+        // under thrust. Follow its local height instead of pitching for the pad.
+        boolean climbingTurn = maze != null && ascending && (busy || deploy);
+        // First clear the takeoff area, then brake for the lip. Start from
+        // the observed impulse count so a late attachment shifts both phases.
+        boolean brake = launch && f.boostLeft() > 0
+                && f.boostLeft() <= minimumBurn(0) + BURN_SPREAD - CLEARANCE_TICKS;
+        double drift = brake ? 2.5 : trackThrust && !climbingTurn && corridor.tracking == DIVE ? 1 : POWER_LEAD;
         if (offset != null) {
             // Gliding turns more slowly than a powered turn. Lead the
             // position further to damp the lateral velocity on entry.
@@ -654,9 +666,14 @@ public final class Cruise {
                 var toward = offset.add(v.scale(-drift));
                 // On a descent, bias the pitch one degree per block of
                 // predicted height error, bounded so the guide still leads.
-                double bias = corridor.tracking == DIVE ? clamp(lift, -30, 30) : 2;
+                double bias = launch || climbingTurn ? 0 : corridor.tracking == DIVE ? clamp(lift, -30, 30) : 2;
                 pitch = -clamp(toDegrees(atan2(toward.y(), toward.horizontal())) + bias, -90, 90);
                 yaw = bearing(toward);
+                // A partial climb can strand the glider under the lip, too
+                // high to light another rocket safely. Brake the uncertain
+                // tail of a short burn while the shaft still has headroom.
+                if (climbingTurn && maze.last() && f.boostLeft() > 0 && f.boostLeft() <= BURN_SPREAD
+                        && v.y() > .3 && -h > max(8, f.boostLeft())) pitch = 90;
             } else if (busy || ignite)
                 pitch = -clamp(toDegrees(atan2(offset.y() - v.y() * 1.2,
                         max(2, offset.horizontal() - 1.6))) + 2, -65, 65);
@@ -1040,7 +1057,7 @@ public final class Cruise {
             // A delayed removal can add another impulse to this turn.
             // Check nearby clearance on that branch without committing it
             // to the same maneuver for the entire nominal horizon.
-            if (i == 0 && !trial && !predicting && canExtendBurn(state.frame)
+            if (i == 0 && (!trial && !predicting || trial && lowDeparture) && canExtendBurn(state.frame)
                     && !check(possibleImpulse(state), CLEARANCE_TICKS, alt, duration, climbPitch, first, null))
                 return false;
             if (preview != null) preview.add(state.frame);
@@ -1671,6 +1688,11 @@ public final class Cruise {
     }
 
     private Trial simulate(Terrain view, Corridor route, boolean limitTurns, boolean early, int offset, int budget) {
+        return simulate(view, route, limitTurns, early, offset, budget, false);
+    }
+
+    private Trial simulate(Terrain view, Corridor route, boolean limitTurns, boolean early, int offset,
+            int budget, boolean mixedBurns) {
         int coast = 0;
         double turns = 0;
         // A passage can first become visible in flight. Keep the real command
@@ -1694,6 +1716,7 @@ public final class Cruise {
         pilot.anticipate = anticipate;
         pilot.correcting = correcting;
         pilot.corridor = route == null ? null : route.copy();
+        boolean finalCoast = false;
         Vec lastAim = null;
         boolean slow = false;
         while (pilot.frame.result() == Replay.Result.RUNNING && pilot.frame.tick() - startTick < TRIAL_TICKS
@@ -1715,6 +1738,7 @@ public final class Cruise {
             steps += decision.work() - pilot.reused;
             pilot.reused = 0;
             if (decision.command() == null) return null;
+            if (maze != null && f.tick() == 0) mazeLaunched = true;
             // Reserve a quarter of the shared budget for new geometry when
             // repeated burns stall the first guide. Never shorten verification
             // of the alternative or accept an unfinished trial.
@@ -1739,7 +1763,16 @@ public final class Cruise {
             if (!pilot.arrival.isEmpty())
                 return new Trial(new Estimate(pilot.arrivalTick - startTick + pilot.arrival.size(),
                         f.requested() - spent, "PREFIX"), turns, coast, pilot.lowPass);
-            pilot.sample(early, offset);
+            // After the last possible impulse the live observer still checks
+            // one uncertain tick. The trial must then observe actual burnout.
+            // Equal velocities cannot prove which successor was selected.
+            if (finalCoast) {
+                var burnout = pilot.alternative;
+                if (burnout == null || pilot.observe(burnout.frame.velocity()) != burnout.frame) return null;
+            } else if (mixedBurns && pilot.frame.requested() > 1) pilot.sample(!early, BURN_SPREAD - offset);
+            else pilot.sample(early, offset);
+            finalCoast = lowDeparture && canExtendBurn(pilot.frame);
+            if (finalCoast) pilot.allowLastImpulse();
         }
         return pilot.frame.result() == Replay.Result.SUCCESS
                 ? new Trial(new Estimate(pilot.frame.tick() - startTick, pilot.frame.requested() - spent,
@@ -1807,14 +1840,31 @@ public final class Cruise {
     private boolean verifyContinuation(Terrain view, Corridor route) {
         // Ordinary prefixes already passed verifiedExit. On a maze, carry
         // those same short and long burns through every bend to touchdown.
-        int ticks = 0, rockets = 0;
+        int ticks = 0, rockets = 0, sampled = 0;
         int[] offsets = maze == null ? new int[] {3, 9, BURN_SPREAD}
                 : new int[] {3, 9, BURN_SPREAD, BURN_SPREAD, 0, 4, 2};
         for (int i = 0; i < offsets.length; i++) {
+            sampled |= 1 << offsets[i];
             var sample = simulate(view, route, false, i % 2 == 0, offsets[i]);
             if (sample == null || steps > visibleLimit) return false;
             ticks = max(ticks, sample.estimate.ticks);
             rockets = max(rockets, sample.estimate.rockets);
+        }
+        if (lowDeparture) {
+            // The first burn can leave the next attachment inside a turn.
+            // Cross opposite onset timings and reject repeated ignitions.
+            if (rockets > 2) return false;
+            int limit = min(steps + MAZE_LIMIT, 2 * TRIAL_LIMIT);
+            // Cover the missing burn lengths and repeat both extremes
+            // with the opposite duration and onset on the second rocket.
+            for (int offset = 0; offset <= BURN_SPREAD; offset++) {
+                if (offset > 0 && offset < BURN_SPREAD && (sampled & (1 << offset)) != 0) continue;
+                boolean early = offset % 2 == 1;
+                var sample = simulate(view, route, false, early, offset, limit, true);
+                if (sample == null || steps > limit || sample.estimate.rockets > 2) return false;
+                ticks = max(ticks, sample.estimate.ticks);
+                rockets = max(rockets, sample.estimate.rockets);
+            }
         }
         // Include a reserve in the launch estimate for an unsampled burn
         // that reaches the next turn with a different velocity.
@@ -2037,6 +2087,7 @@ public final class Cruise {
         var points = Maze.find(view, start, aim);
         if (points.isEmpty()) return false;
         mazeFrontier = frontier;
+        lowDeparture = mazeLaunched = false;
         layered = ascending = false;
         visibleLimit = min(steps + MAZE_LIMIT, TRIAL_LIMIT * 2);
         try {
@@ -2048,12 +2099,28 @@ public final class Cruise {
             if (!frontier && steps < visibleLimit) {
                 var geometry = Maze.smoother(view);
                 var previous = List.<Vec>of();
+                var climb = List.<Vec>of();
                 for (var scale : Maze.Scale.values()) {
                     if (steps >= visibleLimit) break;
                     var centered = geometry.smooth(points, scale);
                     if (centered.isEmpty() || centered.equals(previous)) continue;
                     if (tryMaze(view, centered, List.of(powered))) return true;
+                    if (scale == Maze.Scale.BROAD && steps < visibleLimit) {
+                        if (powered == DIVE && verifyLowDeparture(view, centered)) return true;
+                        if (task.target().center().y() > start.y() + 8 && !maze.last()) climb = centered;
+                    }
                     previous = centered;
+                }
+                if (powered == THRUST && steps < visibleLimit) {
+                    var gates = Maze.gates(view, points);
+                    if (!gates.isEmpty() && tryMaze(view, gates, List.of(THRUST))) return true;
+                }
+                if (!climb.isEmpty() && steps < visibleLimit) {
+                    // Track the entrance closely, then take a longer lead up
+                    // the shaft from the actual handoff state.
+                    ascending = true;
+                    if (tryMaze(view, climb, List.of(DIVE))) return true;
+                    ascending = false;
                 }
             }
             maze = null;
@@ -2062,6 +2129,18 @@ public final class Cruise {
         } finally {
             visibleLimit = 0;
         }
+    }
+
+    // Reuse the whole-flight proof, including its remaining work allowance.
+    // A short flight to an unobserved frontier cannot authorize this launch.
+    private boolean verifyLowDeparture(Terrain view, List<Vec> points) {
+        // Changing the launch cannot safely fix a later lost approach.
+        if (mazeLaunched || recovering || frame.tick() != 0 || frame.mode() != Mode.GROUND || !seen || mazeFrontier
+                || task.target().center().y() >= frame.position().y()) return false;
+        lowDeparture = true;
+        if (tryMaze(view, points, List.of(DIVE))) return true;
+        lowDeparture = false;
+        return false;
     }
 
     private boolean tryMaze(Terrain view, List<Vec> points, List<Corridor.Tracking> modes) {
@@ -2091,7 +2170,7 @@ public final class Cruise {
         if (maze.last() || !corridor.nearFrontier(frame.position(), HORIZON)) return true;
         var path = maze.next(map, frame.position());
         if (path.isEmpty()) return false;
-        corridor = Corridor.trail(path, maze.last() && !mazeFrontier).follow(corridor.tracking);
+        corridor = Corridor.trail(path, maze.last() && !mazeFrontier).follow(ascending ? THRUST : corridor.tracking);
         return true;
     }
 
@@ -2166,6 +2245,7 @@ public final class Cruise {
 
     private void rejoin(Corridor route) {
         maze = null;
+        lowDeparture = false;
         if (layered) {
             // A replacement forecast and an obstruction share one retry.
             // Repeated changes of guide must never renew the clock.
@@ -2727,6 +2807,8 @@ public final class Cruise {
         if (maze != null && arrival.isEmpty() && (handoff || !advanceMaze())) {
             if (trial || predicting) return failed("ROUTE_SEARCH", null);
             maze = null;
+            lowDeparture = false;
+            ascending = false;
             corridor = null;
             extending = true;
             nextExtension = frame.tick();
@@ -2790,7 +2872,10 @@ public final class Cruise {
             var refusal = extend(goal, finalVisible, !trial && !predicting && !wholeRoute, ground);
             if (refusal != null) return refusal;
         }
-        if (maze == null && corridor != null) mazeFrontier = false;
+        if (maze == null) {
+            lowDeparture = false;
+            if (corridor != null) mazeFrontier = false;
+        }
         if (corridor != null && corridor.reachedSky(map, frame.position())) {
             corridor = null;
             ceiling = Double.POSITIVE_INFINITY;
@@ -3138,11 +3223,13 @@ public final class Cruise {
     // Only a matching observation can renew the one uncertain impulse.
     public Replay.Frame observeLive(Vec velocity) {
         observe(velocity);
-        if (canExtendBurn(frame) && Guidance.dist(velocity, frame.velocity()) < 1e-6) {
-            current = possibleImpulse(current);
-            frame = current.frame;
-        }
+        if (canExtendBurn(frame) && Guidance.dist(velocity, frame.velocity()) < 1e-6) allowLastImpulse();
         return frame;
+    }
+
+    private void allowLastImpulse() {
+        current = possibleImpulse(current);
+        frame = current.frame;
     }
 
     private static Next possibleImpulse(Next state) {
