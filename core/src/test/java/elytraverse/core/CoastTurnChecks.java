@@ -38,8 +38,16 @@ final class CoastTurnChecks {
                 && c.y() >= 64 && c.y() < 75 ? Block.AIR : WALL;
     }
 
-    private static void coast(Scenario task, int side, int burn) {
-        var map = new Terrain(task.known(), c -> task == RETREAT ? behind(c, side) : bend(c, side));
+    // The diagonal passage is offset from the entrance. An immediate
+    // turn clips the inside corner and a right angle hits the far wall.
+    private static Block diagonal(Cell c, int side) {
+        int x = c.x() * side;
+        int offset = c.z() - x;
+        return x >= 0 && c.z() >= 0 && offset <= 9 && (x < 2 || offset >= 4)
+                && c.y() >= 64 && c.y() < 75 ? Block.AIR : WALL;
+    }
+
+    private static void coast(Scenario task, Terrain map, int side, int burn) {
         var pilot = new Cruise(task, map, 1);
         int remaining = task.gear().boostTicks();
         int tick = 0;
@@ -62,8 +70,14 @@ final class CoastTurnChecks {
 
     static void check() {
         for (int side : new int[] {1, -1}) {
-            for (int burn = 0; burn <= 11; burn++) coast(TASK, side, burn);
-            for (int burn = 12; burn <= 23; burn++) coast(RETREAT, side, burn);
+            var front = new Terrain(TASK.known(), c -> bend(c, side));
+            var rear = new Terrain(RETREAT.known(), c -> behind(c, side));
+            var offset = new Terrain(RETREAT.known(), c -> diagonal(c, side));
+            for (int burn = 0; burn <= 11; burn++) coast(TASK, front, side, burn);
+            for (int burn = 12; burn <= 23; burn++) {
+                coast(RETREAT, rear, side, burn);
+                coast(RETREAT, offset, side, burn);
+            }
         }
 
         // Even when an early burnout would miss the obstacle, the next

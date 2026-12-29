@@ -1146,6 +1146,17 @@ public final class Cruise {
                 var next = tryBridge(new Bridge(entry, pivot, exit), horizon);
                 if (next != null) return next;
             }
+
+            // An offset diagonal passage may require clearing its near
+            // corner before turning. Keep the pivot fixed across ticks.
+            int corner = frame.tick() + min(3, frame.boostLeft() / 2);
+            var straight = new Control(1, look(heading, 0), Set.of());
+            for (int turn : new int[] {1, -1}) {
+                if (steps + horizon * (BURN_SPREAD + 2) > SEARCH_LIMIT) break;
+                var exit = new Control(1, look(heading + turn * PI / 4, 0), Set.of());
+                var next = tryBridge(new Bridge(straight, corner, exit), horizon);
+                if (next != null) return next;
+            }
         }
         return failed("COAST_BLOCKED", null);
     }
