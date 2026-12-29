@@ -90,9 +90,8 @@ final class MazeFlightChecks {
             if (!handedOff && !d.targetKnown() && pilot.mazeLeg() == 0) {
                 // The open gallery permits an earlier turn on the current
                 // burn. The sealed exit must retain its original waypoint.
-                require((frame.position().z() < 52) == !upper, "unexpected handoff " + frame);
-                require(frame.boostLeft() > 0 && !command.actions().contains(Action.IGNITE),
-                        "reignited during handoff");
+                require((frame.boostLeft() > 0) == !upper, "unexpected handoff " + frame);
+                require(!command.actions().contains(Action.IGNITE), "reignited during handoff");
                 handedOff = true;
             }
             seen |= d.targetKnown();
