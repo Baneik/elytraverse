@@ -93,6 +93,8 @@ python tools/analysis/motion.py "<游戏目录>/logs/elytraverse" > motion.csv
 
 前瞻扫描按查询时刻保存在 `# heights` 注释中。每行依次为时刻和多组 X、Z、地表上方第一格 Y，未加载列的 Y 记为 `-2147483648`。它们与三维方块记录分开。复核时使用原始文件，避免丢失注释。`decision.columns` 为本次查询的列数，`ridgeY` 为越过山脊的高度建议，`ceilingY` 为顶板下建议的脚底高度上限，`climbY` 为附近坡面给出的提前爬升参考高度，`via` 为临时绕行点，只有其水平坐标参与引导。`corridorAim` 为当前三维通道引导点，紧急避障或制动可以偏离这个方向。
 
+滚动决策的 `exploration` 在折返时为 `RETURN`，从岔口转向备选出口时为 `BRANCH`，其他时候为空。试飞未通过时可能出现 `EXPLORATION_BLOCKED`，时间或烟花余量不足时可能出现 `EXPLORATION_RESERVE`。
+
 下例使用 26.2。请按摘要中的 `minecraft` 和 `mod` 选择与记录匹配的 JAR，以免角度取整或低速制动差异影响回放。
 
 ```sh

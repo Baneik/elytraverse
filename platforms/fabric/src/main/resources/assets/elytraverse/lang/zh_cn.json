@@ -176,6 +176,8 @@
   "elytraverse.reason.corridor_search": "未找到能穿过通道并在目标站稳的航线",
   "elytraverse.reason.corridor_budget": "预算内未能验证通道航线",
   "elytraverse.reason.corridor_prefix": "已加载范围内未找到可接续的通道",
+  "elytraverse.reason.exploration_blocked": "折返或改走岔路的航段未通过试飞",
+  "elytraverse.reason.exploration_reserve": "探索时间或烟花余量不足，停止试探岔路",
   "elytraverse.reason.vertical_search": "与目标之间有遮挡，未找到通往目标高度的安全绕行路线",
   "elytraverse.reason.vertical_budget": "搜索步数已达上限，未能验证通往目标高度的绕行路线",
   "elytraverse.reason.vertical_stalled": "在目标附近反复绕行仍无进展，已停止沿原航线飞行",

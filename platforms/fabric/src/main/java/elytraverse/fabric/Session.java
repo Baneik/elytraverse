@@ -354,6 +354,8 @@ final class Session {
                     cruise.ceilingY(),
                     "corridorAim",
                     cruise.corridorAim(),
+                    "exploration",
+                    cruise.explorationPhase(),
                     "climbY",
                     cruise.climbY(),
                     "via",
@@ -1241,6 +1243,8 @@ final class Session {
                 case "CORRIDOR_SEARCH" -> tr("reason.corridor_search");
                 case "CORRIDOR_BUDGET" -> tr("reason.corridor_budget");
                 case "CORRIDOR_PREFIX" -> tr("reason.corridor_prefix");
+                case "EXPLORATION_BLOCKED" -> tr("reason.exploration_blocked");
+                case "EXPLORATION_RESERVE" -> tr("reason.exploration_reserve");
                 case "CORRIDOR_VERTICAL_SEARCH" -> tr("reason.vertical_search");
                 case "CORRIDOR_VERTICAL_BUDGET" -> tr("reason.vertical_budget");
                 case "CORRIDOR_VERTICAL_STALLED" -> tr("reason.vertical_stalled");

@@ -26,6 +26,7 @@ public final class Cruise {
     private double ceiling = Double.POSITIVE_INFINITY;
     private Launch.Exit exit;
     private Corridor corridor;
+    private Exploration exploration;
     private boolean extending, ascending;
     private boolean layered, passageRetried;
     private int passageDeadline, lastAdvance;
@@ -168,7 +169,7 @@ public final class Cruise {
         ignitionHoldUntil = source.ignitionHoldUntil;
         current = new Next(source.current.world.fork(view), frame, null);
         if (source.corridor != null) corridor = source.corridor.copy();
-        extending = source.extending;
+        extending = source.extending && !source.exploring();
         nextExtension = source.nextExtension;
         lastExtension = source.lastExtension;
         nextApproach = source.nextApproach;
@@ -233,6 +234,19 @@ public final class Cruise {
         return corridor != null && (distance > 9 || ascending && p.y() < task.target().center().y()
                 || entering(p))
                 && corridor.active(p);
+    }
+
+    private boolean exploring() {
+        return exploration != null && exploration.active();
+    }
+
+    public String explorationPhase() {
+        return exploring() ? exploration.phase() : null;
+    }
+
+    private boolean startReturn(Vec goal, boolean early) {
+        int ticks = (int) min(task.limits().ticks(), (task.gear().durability() - 3L) * 20) - frame.tick();
+        return exploration.begin(map, frame, goal, remainingRockets(frame), ticks, early);
     }
 
     private boolean entering(Vec p) {
@@ -1127,9 +1141,10 @@ public final class Cruise {
         // A passage can first become visible in flight. Keep the real command
         // clock, launch height and remaining inventory for this trial.
         Cruise pilot;
-        if (layered) {
+        if (layered || route != null && route.waypoint()) {
             pilot = new Cruise(this, view);
-            pilot.watchPassage(TRIAL_TICKS);
+            if (layered) pilot.watchPassage(TRIAL_TICKS);
+            else pilot.extending = false;
         } else {
             var input = frame.tick() == 0 ? task : remainingTask(frame, remainingRockets(frame), TRIAL_TICKS);
             String order = levels.length() == 1 ? levels : levels.substring(frame.requested());
@@ -1149,8 +1164,11 @@ public final class Cruise {
             var f = pilot.frame;
             if (layered && f.mode() == Mode.GLIDE && pilot.stalledPassage()) return null;
             if (route != null && (route.reachedSky(view, f.position())
-                    || f.tick() - startTick >= HORIZON && route.nearFrontier(f.position(), 10)))
+                    || f.tick() - startTick >= HORIZON && pilot.corridor != null
+                    && pilot.corridor.nearFrontier(f.position(), 10))) {
+                if (route.waypoint() && pilot.remainingRockets(f) <= 1) return null;
                 return new Trial(new Estimate(f.tick() - startTick, f.requested() - spent, "PREFIX"), turns, coast);
+            }
             var decision = pilot.decide(false);
             // Per-decision limits must match live flight even on a cache hit.
             steps += decision.work() - pilot.reused;
@@ -1611,6 +1629,64 @@ public final class Cruise {
         return arrival.isEmpty() && task.target().distance(frame.position()) > APPROACH_RADIUS;
     }
 
+    private Decision extend(Vec goal, boolean finalVisible, boolean live, boolean ground) {
+        var p = frame.position();
+        boolean optional = false;
+        if (live && exploration != null) {
+            if (exploring()) {
+                if (exploration.expired(frame.tick()) || remainingRockets(frame) <= 1)
+                    return failed("EXPLORATION_RESERVE", null);
+                if (corridor != null && exploration.advance(corridor, p)) {
+                    corridor = null;
+                    nextExtension = frame.tick();
+                }
+            } else {
+                exploration.observe(p);
+                optional = !finalVisible && frame.mode() == Mode.GLIDE && frame.tick() % 6 == 0
+                        && corridor != null && corridor.frontier() && corridor.straight() && startReturn(goal, true);
+            }
+        }
+        if (!optional) {
+            if (frame.tick() < nextExtension) return null;
+            if (corridor != null && !(exploring() ? exploration.extendReturn(corridor, p)
+                                                  : corridor.refresh(p, finalVisible))) return null;
+        }
+
+        nextExtension = frame.tick() + 12;
+        var leg = exploring() ? null : Corridor.extend(map, p, goal, ground, finalVisible, false);
+        // Retry without the extra geometric margin only after testing the
+        // physical flight beyond the point where rolling replanning starts.
+        if (leg == null && ground && !finalVisible && steps < TRIAL_LIMIT) {
+            var view = map.snapshot();
+            var narrow = Corridor.extend(view, p, goal, true, false, true);
+            if (narrow != null && verifiedExit(view, narrow)) leg = narrow;
+        }
+        if (live && leg != null && leg.frontier() && remainingRockets(frame) >= 3) {
+            if (exploration == null) exploration = new Exploration();
+            exploration.discover(map, ground ? p.withY(p.y() + 6) : p, goal, leg);
+        }
+        if (live && leg == null && exploration != null && frame.mode() == Mode.GLIDE
+                && (exploring() || startReturn(goal, false))) {
+            var view = map.snapshot();
+            leg = exploration.next(view, p);
+            if (leg == null || !verifiedExit(view, leg)) {
+                // A speculative reversal must not displace the ordinary
+                // rolling controller if its current prefix is still valid.
+                if (optional) {
+                    exploration.cancel();
+                    nextExtension = frame.tick();
+                    return null;
+                }
+                nextExtension = frame.tick();
+                return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_BUDGET" : "EXPLORATION_BLOCKED", null);
+            }
+        }
+        if (leg != null) corridor = leg;
+        else if (ground)
+            return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_BUDGET" : "CORRIDOR_PREFIX", null);
+        return null;
+    }
+
     private Decision decideOnce(boolean preview, boolean wholeRoute, boolean correctionsOnly) {
         nominal = alternative = null;
         steps = 0;
@@ -1697,20 +1773,9 @@ public final class Cruise {
                 toSky(goal);
             }
         }
-        if (extending && arrival.isEmpty() && frame.tick() >= nextExtension && distance > 10
-                && (corridor == null || corridor.refresh(frame.position(), finalVisible))) {
-            nextExtension = frame.tick() + 12;
-            var leg = Corridor.extend(map, frame.position(), goal, ground, finalVisible, false);
-            // Retry without the extra geometric margin only after testing the
-            // physical flight beyond the point where rolling replanning starts.
-            if (leg == null && ground && !finalVisible && steps < TRIAL_LIMIT) {
-                var view = map.snapshot();
-                var narrow = Corridor.extend(view, frame.position(), goal, true, false, true);
-                if (narrow != null && verifiedExit(view, narrow)) leg = narrow;
-            }
-            if (leg != null) corridor = leg;
-            else if (ground)
-                return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_BUDGET" : "CORRIDOR_PREFIX", null);
+        if (extending && arrival.isEmpty() && distance > 10) {
+            var refusal = extend(goal, finalVisible, !trial && !predicting && !wholeRoute, ground);
+            if (refusal != null) return refusal;
         }
         if (corridor != null && corridor.reachedSky(map, frame.position())) {
             corridor = null;

@@ -176,6 +176,8 @@
   "elytraverse.reason.corridor_search": "No route through the passage to a stable landing was found.",
   "elytraverse.reason.corridor_budget": "Reached the search limit while checking the passage.",
   "elytraverse.reason.corridor_prefix": "No way forward found in the loaded terrain.",
+  "elytraverse.reason.exploration_blocked": "Could not verify the return or alternate passage.",
+  "elytraverse.reason.exploration_reserve": "Stopped exploring to preserve time or rockets.",
   "elytraverse.reason.vertical_search": "No safe way around the obstruction to the destination's elevation was found.",
   "elytraverse.reason.vertical_budget": "Reached the search limit before verifying a route to the destination's elevation.",
   "elytraverse.reason.vertical_stalled": "Repeated turns near the destination made no progress. Stopped following the original route.",

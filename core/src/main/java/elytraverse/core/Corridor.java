@@ -9,7 +9,7 @@ final class Corridor {
     static final int RANGE = 224;
     private static final int LOOK = 7;
     private final List<Vec> path;
-    private enum End { LANDING, DETOUR, FRONTIER, SKY }
+    private enum End { LANDING, DETOUR, FRONTIER, WAYPOINT, SKY }
     private final End end;
     enum Tracking { NORMAL, CLOSE, COAST }
     final Tracking tracking;
@@ -73,6 +73,18 @@ final class Corridor {
         return path.size() == 2;
     }
 
+    Vec endpoint() {
+        return path.getLast();
+    }
+
+    boolean frontier() {
+        return end == End.FRONTIER;
+    }
+
+    boolean waypoint() {
+        return end == End.WAYPOINT;
+    }
+
     boolean samePath(Corridor other) {
         return other != null && path.equals(other.path);
     }
@@ -90,10 +102,11 @@ final class Corridor {
         // Hold back half a block below the final aim point so the
         // close-range controller cannot resume a climb into a low roof.
         if (end == End.SKY) return Double.POSITIVE_INFINITY;
-        return end == End.FRONTIER ? goal.y() + 8 : min(path.getLast().y() - .5, goal.y() + 8);
+        return frontier() || waypoint() ? goal.y() + 8 : min(path.getLast().y() - .5, goal.y() + 8);
     }
 
     boolean nearFrontier(Vec p, double distance) {
+        if (waypoint()) return Guidance.dist(p, endpoint()) < distance && remaining(p) < distance;
         return end == End.FRONTIER && path.getLast().add(p.scale(-1)).horizontal() < distance;
     }
 
@@ -111,6 +124,7 @@ final class Corridor {
     boolean active(Vec p) {
         if (end == End.SKY) return p.y() <= path.getLast().y() - 6;
         if (landing()) return true;
+        if (waypoint()) return !nearFrontier(p, 9);
         var start = path.getFirst();
         var end = path.getLast();
         return end.add(p.scale(-1)).horizontal() > 9
@@ -168,6 +182,9 @@ final class Corridor {
         int best = first;
         double fraction = 0, error = Double.POSITIVE_INFINITY;
         for (int i = first; i + 1 < path.size(); i++) {
+            // A switchback may revisit the same column on a different floor.
+            // Only a nearby bend can advance an exploration leg.
+            if (waypoint() && i > first && Guidance.dist(path.get(i), p) > LOOK + 3) break;
             var a = path.get(i);
             var delta = path.get(i + 1).add(a.scale(-1));
             double t = projection(delta, p.add(a.scale(-1)));
@@ -308,6 +325,20 @@ final class Corridor {
         // Before leaving the ground for an unknown destination, favor a
         // wider passage. In flight retain narrow alternatives for recovery.
         return new Search(map, End.FRONTIER).find(start, toward, false, ground && !narrow ? 1 : 0);
+    }
+
+    // A remembered position is only a search target. Rebuild each direction
+    // from the loaded cells, without the lift used for a landing pad.
+    static Corridor waypoint(Terrain map, Vec start, Vec point) {
+        if (Guidance.dist(start, point) < 1) return null;
+        return new Search(map, End.WAYPOINT).find(start, point, false, 0);
+    }
+
+    static boolean branch(Terrain map, Vec start, Vec point) {
+        var search = new Search(map, End.WAYPOINT);
+        search.remaining = 8_000;
+        var path = search.find(start, point, false, 0);
+        return path != null && path.remaining(start) <= 1.25 * Guidance.dist(start, point);
     }
 
     private record Node(Vec p, double cost, Node parent, double key) {}
@@ -481,8 +512,8 @@ final class Corridor {
             var b = reverse ? start : aim;
             // The frontier is a strip, not a particular column. A parallel
             // passage can leave the loaded area far to the side of the bearing.
-            var axis = b.add(a.scale(-1));
-            var forward = partial ? axis.scale(1 / axis.horizontal()).withY(0) : Vec.ZERO;
+            var axis = b.add(a.scale(-1)).withY(0);
+            var forward = partial ? axis.scale(1 / axis.horizontal()) : Vec.ZERO;
             var queue = new PriorityQueue<Node>(Comparator.comparingDouble(Node::key));
             var best = new HashMap<Vec, Node>();
             var penalties = new HashMap<Vec, Integer>();
@@ -503,7 +534,7 @@ final class Corridor {
                         return shorten(node, p.withY(p.y() + (gentle ? 24 : 12)));
                     }
                 }
-                if (partial && gap.horizontal() < FRONTIER_WIDTH && along(gap, forward) < 13)
+                if (partial && gap.horizontal() < FRONTIER_WIDTH && Guidance.dot(gap, forward) < 13)
                     return shorten(node.parent, p);
                 if (!ascent && !partial && length(gap) < 15 && line(p, b, 0)) {
                     var guide = shorten(node, b);
@@ -536,7 +567,7 @@ final class Corridor {
                             // Charge mostly for the distance to the strip. A
                             // small radial cost still favors a centered exit.
                             double estimate = partial
-                                    ? hypot(max(0, along(delta, forward)), delta.y()) + .1 * delta.horizontal()
+                                    ? hypot(max(0, Guidance.dot(delta, forward)), delta.y()) + .1 * delta.horizontal()
                                     : length(delta);
                             double key = cost + (ascent ? -3 * q.y() + .4 * delta.horizontal()
                                     : 1.55 * estimate);
@@ -546,10 +577,6 @@ final class Corridor {
                         }
             }
             return null;
-        }
-
-        private static double along(Vec gap, Vec forward) {
-            return gap.x() * forward.x() + gap.z() * forward.z();
         }
     }
 }

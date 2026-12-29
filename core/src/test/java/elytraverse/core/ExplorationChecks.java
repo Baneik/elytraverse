@@ -22,12 +22,16 @@ final class ExplorationChecks {
             return abs(x - side) <= 15 || z <= deadEnd && abs(x) <= 12 ? Block.AIR : WALL;
         }
 
-        void check(int stock) {
+        Scenario task(int stock) {
             var start = new Start(Mode.GROUND, new Vec(.5, 64, .5), Vec.ZERO, new Physics.Look(0, 0));
             var goal = new Vec(east ? distance + .5 : .5, 64, east ? .5 : distance + .5);
-            var task = new Scenario(MAP, start, new Gear(428, stock, 0),
+            return new Scenario(MAP, start, new Gear(428, stock, 0),
                     new Target("pad", goal, .6, 0), new Limits(1500, stock, .35, .2), 2,
                     List.of(), Map.of(), Set.of(), Map.of(), Set.of());
+        }
+
+        void check(int stock) {
+            var task = task(stock);
             for (int i = 0; i < 24; i++) {
                 var r = EnclosureStudy.run(task, this::block, 1, i % 2 + 1, i / 2, 96, null,
                         east ? 1 : 0, east ? 0 : 1, distance);
@@ -37,9 +41,47 @@ final class ExplorationChecks {
         }
     }
 
+    private static void require(boolean ok, String label) {
+        if (!ok) throw new AssertionError(label);
+    }
+
+    private static void guards() {
+        var fork = new Fork(420, 260, 56, false);
+        var task = fork.task(8);
+        var goal = task.target().center();
+        var start = new Vec(.5, 70, .5);
+        var p = new Vec(.5, 75, 170.5);
+        var terrain = new Terrain(MAP, c -> c.z() > 96 ? Block.UNKNOWN : fork.block(c));
+        var frontier = Corridor.extend(terrain, start, goal, false, false, false);
+        var memory = new Exploration();
+        memory.discover(terrain, start, goal, frontier);
+        for (int i = 1; i <= 10; i++) memory.observe(new Vec(.5, 70 + i * .5, .5 + 16 * i));
+        var state = new Scenario(MAP, new Start(Mode.GLIDE, p, Vec.ZERO, new Physics.Look(0, 0)),
+                task.gear(), task.target(), task.limits(), 2,
+                List.of(), Map.of(), Set.of(), Map.of(), Set.of());
+        var f = new Replay(state).initial();
+        var loaded = new Terrain(MAP, c -> c.z() < 74 ? Block.UNKNOWN : fork.block(c));
+        require(!memory.begin(terrain, f, goal, 6, 1200, false), "unloading is not a wall");
+        require(!memory.begin(loaded, f, goal, 2, 1200, false), "protect ignition reserve");
+        require(!memory.begin(loaded, f, goal, 6, 180, false), "protect flight time");
+        require(memory.begin(loaded, f, goal, 6, 1200, true), "remember unloaded fork");
+        require(!memory.expired(10) && memory.expired(1200), "bounded return");
+        var blocked = new Terrain(MAP, c -> c.z() == 135 ? WALL : fork.block(c));
+        require(memory.next(blocked, p) == null, "reject changed return terrain");
+        var leg = memory.next(loaded, p);
+        require(leg != null && leg.endpoint().z() < 135, "return along observed route");
+        require(!memory.advance(leg, start), "no shortcut to another bend");
+        var upper = Corridor.waypoint(new Terrain(MAP), start, start.withY(108));
+        require(upper != null && !upper.nearFrontier(start, 16) && upper.active(start),
+                "same column on a different floor");
+    }
+
     static void check() {
+        guards();
         new Fork(180, 45, 48, false).check(8);
         new Fork(260, 110, -56, true).check(8);
+        new Fork(420, 260, 56, false).check(8);
+        new Fork(420, 260, -48, true).check(8);
     }
 
     public static void main(String[] args) {
