@@ -35,7 +35,7 @@ public final class DedicatedChecks implements ClientModInitializer {
     private final Gson json = new Gson();
     private Trial trial;
     private boolean connecting, joined, submitted, ignited, signalled, touched, manual;
-    private int age, settle, ended, index;
+    private int age, settle, ended, index, resumeAt;
     private int minAhead = -1;
     private Journal.Sample last;
 
@@ -129,7 +129,14 @@ public final class DedicatedChecks implements ClientModInitializer {
             screen.onClose();
             if (!Settings.load().disconnectOnDiversion) throw new AssertionError("Exit setting not saved");
             var test = new Place("Test", 0, 80, 0, 0, null);
-            if (!Places.get(mc).replace(null, test)) throw new AssertionError("Cannot save place");
+            var book = Places.get(mc);
+            String address = mc.getCurrentServer().ip;
+            String dimension = GameData.dimension(mc.level);
+            if (!book.file.equals(Places.serverFile(" " + address + " ", dimension))
+                    || book.file.equals(Places.serverFile("other.invalid", dimension))
+                    || book.file.equals(Places.serverFile(address, "minecraft:the_nether")))
+                throw new AssertionError("Incorrect server or dimension scope");
+            if (!book.replace(null, test)) throw new AssertionError("Cannot save place");
             Places.reset();
             if (!Places.get(mc).ordered().equals(java.util.List.of(test)))
                 throw new AssertionError("Cannot reload place");
@@ -184,17 +191,24 @@ public final class DedicatedChecks implements ClientModInitializer {
         if (!signalled && last.gliding()
                 && Math.hypot(last.p().x() - trial.start.x - .5, last.p().z() - trial.start.z - .5) > 6) {
             report("air", Map.of("run", Elytraverse.lastDirectory.getFileName().toString(), "last", last));
+            signalled = true;
             if (trial.name.equals("redirect"))
                 Elytraverse.choose(mc, new Place("New", 40, trial.start.y, 160, 0, null), Elytraverse.active);
             if (trial.name.equals("resume")) {
+                resumeAt = mc.player.tickCount + active.current().boostLeft();
                 Elytraverse.stop("CANCELLED");
+                Elytraverse.toggleTrial(mc);
+                if (Elytraverse.available(mc) || Places.get(mc) != null)
+                    throw new AssertionError("Opt-out did not disable navigation");
                 manual = true;
+                return; // Let the normal client tick observe a disabled connection.
             }
-            signalled = true;
         }
         if (manual) {
+            if (!Elytraverse.available(mc)) Elytraverse.toggleTrial(mc);
             if (!Elytraverse.available(mc) || !last.gliding()) throw new AssertionError("Lost manual glide");
             if (!GlideWatch.ready(mc.player)) return;
+            if (mc.player.tickCount < resumeAt) throw new AssertionError("Opt-out shortened rocket hold");
             Elytraverse.depart(mc, new Place("Resume", 40, trial.start.y, 160, 0, null));
             manual = false;
         }

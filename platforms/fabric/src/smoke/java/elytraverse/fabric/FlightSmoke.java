@@ -92,6 +92,7 @@ public final class FlightSmoke implements FabricClientGameTest {
                 return;
             }
             if (recovery) {
+                PreflightChecks.run(ctx, world);
                 nearby(ctx, world, 384, 200, 245);
                 nearby(ctx, world, 144, 145, 245);
                 nearby(ctx, world, 64, 200, 200);

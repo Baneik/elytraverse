@@ -2,7 +2,6 @@ package elytraverse.fabric;
 
 import elytraverse.client.Place;
 import elytraverse.core.Scenario;
-import elytraverse.core.Terrain;
 import elytraverse.core.Vec;
 
 import static elytraverse.fabric.Messages.tr;
@@ -165,7 +164,7 @@ public final class Elytraverse implements ClientModInitializer {
     public static void changed(ClientLevel world, BlockPos pos) {
         if (active == null || active.world != world || active.survey == null || active.survey.live)
             return;
-        if (active.survey.bounds.contains(new Terrain.Cell(pos.getX(), pos.getY(), pos.getZ())))
+        if (active.survey.intersects(pos))
             active.invalidate("BLOCK_CHANGED", pos.toShortString());
     }
 
@@ -351,7 +350,7 @@ public final class Elytraverse implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(
                 mc -> {
                     try {
-                        if (!mc.isPaused()) GlideWatch.sample(available(mc) ? mc.player : null);
+                        if (!mc.isPaused()) GlideWatch.sample(mc);
                         if (active != null && active.valid()) active.after();
                     } catch (RuntimeException e) {
                         failed(e);
@@ -366,7 +365,7 @@ public final class Elytraverse implements ClientModInitializer {
                                     if (trial == handler) trial = null;
                                     if (mc.getConnection() != null && mc.getConnection() != handler)
                                         return;
-                                    GlideWatch.sample(null);
+                                    GlideWatch.reset();
                                     FlightKeys.reset();
                                     Places.reset();
                                     stop("DISCONNECT");

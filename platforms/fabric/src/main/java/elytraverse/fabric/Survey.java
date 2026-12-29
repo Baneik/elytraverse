@@ -72,14 +72,14 @@ final class Survey implements elytraverse.client.Preflight.View {
         if (live) {
             if (!level.getWorldBorder().isWithinBounds((int) floor(g.x()), (int) floor(g.z())))
                 throw new IllegalArgumentException("WORLD_BORDER");
-            int top = GameData.top(level);
+            // The build limit constrains blocks, not a climb that starts just below it.
+            // Every high-altitude sample still goes through the loaded-chunk check in read().
+            int top = max(GameData.top(level), (int) ceil(p.y()));
             if (cycleFloor != null) top = max(top, cycleFloor);
-            if (cycleFloor != null || p.y() + GLIDING > top + 1)
-                top = max(top, (int) ceil(p.y())) + 256;
             bounds =
                     new Box(
                             new Cell(-30000000, GameData.bottom(level), -30000000),
-                            new Cell(30000000, top, 30000000));
+                            new Cell(30000000, top + 256, 30000000));
             return;
         }
         int pad = 16;
@@ -108,6 +108,13 @@ final class Survey implements elytraverse.client.Preflight.View {
                 && pos.getMinBlockX() <= bounds.max().x()
                 && pos.getMaxBlockZ() >= bounds.min().z()
                 && pos.getMinBlockZ() <= bounds.max().z();
+    }
+
+    // The block below the first captured cell may protrude into the snapshot.
+    boolean intersects(BlockPos pos) {
+        int y = pos.getY();
+        if (y == bounds.min().y() - 1 && y >= GameData.bottom(level)) y++;
+        return bounds.contains(new Cell(pos.getX(), y, pos.getZ()));
     }
 
     private boolean pad(int x, int y, int z) {
@@ -221,7 +228,8 @@ final class Survey implements elytraverse.client.Preflight.View {
             throw new IllegalArgumentException("UNLOADED_CHUNK " + (x >> 4) + " " + (z >> 4));
         int bottom = bounds.min().y(), top = bounds.max().y(), from = bottom;
         var prev = Block.AIR;
-        Block lower = Block.AIR;
+        cursor.set(x, bottom - 1, z);
+        Block lower = bottom == GameData.bottom(level) ? Block.AIR : above(chunk.getBlockState(cursor));
         for (int y = bottom; y <= top; y++) {
             cursor.set(x, y, z);
             BlockState state = chunk.getBlockState(cursor);
