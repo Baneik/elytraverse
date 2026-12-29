@@ -66,6 +66,7 @@ public final class Cruise {
     private int retryAfter;
     private int settleUntil;
     private int nextBrake;
+    private int coastPitchReversals;
     private boolean predicting, contactAhead, brakeEarly, seekAlternate;
 
     // During a static trial consecutive forecasts overlap. Each replay state
@@ -1541,7 +1542,18 @@ public final class Cruise {
         if (steps + horizon * (BURN_SPREAD + 2) > limit) return fresh;
         var aim = fresh.command.look();
         Control cmd;
-        if (cruise) {
+        if (frame.boostLeft() == 0) {
+            // A pull-up or a sharp horizontal turn can be essential to
+            // clear a wall. Ease only the dive after repeated pitch reversals.
+            if (frame.look().pitch() != -MANEUVER_PITCH || aim.pitch() != MANEUVER_PITCH
+                    || abs(IEEEremainder(aim.yaw() - frame.look().yaw(), 360)) >= 90
+                    || frame.velocity().y() <= 0 || awaitingCoast() || !rollingBurn()
+                    || !seen || corridor.frontier() || corridor.tracking != NORMAL
+                    || trialEstimate != null || smooth || brakeEarly || contactAhead
+                    || fresh.nominal.frame.impact() != null || !following(frame.position(), distance))
+                return fresh;
+            cmd = new Control(1, steer(frame.look(), aim), Set.of());
+        } else if (cruise) {
             if (frame.boostLeft() >= HORIZON || current.command == null || !canContinueDeparture()) return fresh;
             var sight = Physics.prepare(frame.look()).sight();
             if (Guidance.dot(sight, Physics.prepare(aim).sight()) > -.5
@@ -3272,8 +3284,8 @@ public final class Cruise {
                         // Holding the previous escape here can keep flying backwards.
                         if (alt != 0 && !wholeRoute && !finalVisible && !ignite)
                             candidate = softenReversal(candidate, fallback, limit, preview);
-                        if (!wholeRoute && alt == 0 && !ignite && frame.boostLeft() > 0
-                                && !extended && !conserve && fallback == null)
+                        if (!wholeRoute && alt == 0 && !ignite && !extended && !conserve && fallback == null
+                                && (frame.boostLeft() > 0 || coastPitchReversals >= 2))
                             candidate = continueTurn(candidate, limit, preview);
                         return accept(candidate);
                     }
@@ -3516,6 +3528,10 @@ public final class Cruise {
         if (extended && next.frame.requested() > frame.requested()) lastExtension = frame.position();
         if (next.frame.requested() > frame.requested()) brakeEarly = false;
         if (!trial && !predicting && !recovering && endurance == null) {
+            boolean reversed = !frame.thrust() && !next.frame.thrust()
+                    && abs(frame.look().pitch()) == MANEUVER_PITCH
+                    && frame.look().pitch() == -next.frame.look().pitch();
+            coastPitchReversals = reversed ? coastPitchReversals + 1 : 0;
             if (loops == null) loops = new FlightLoops();
             loops.observe(frame, next.frame, next.frame.requested() > frame.requested() ? corridorAim() : null);
         }

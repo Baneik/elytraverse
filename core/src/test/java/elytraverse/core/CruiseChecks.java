@@ -679,6 +679,7 @@ final class CruiseChecks {
         FlightLoopsChecks.check();
         FlightEscapeChecks.check();
         SteeringContinuityChecks.check();
+        CoastPitchChecks.check();
         GlideBrakeChecks.check();
         CorridorTurnChecks.check();
         SweptClearanceChecks.check();
