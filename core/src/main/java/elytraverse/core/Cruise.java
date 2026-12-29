@@ -28,6 +28,7 @@ public final class Cruise {
     private Relief ridge = Relief.CLEAR;
     private double ceiling = Double.POSITIVE_INFINITY;
     private Launch.Exit exit;
+    private boolean lowPass;
     private Corridor corridor;
     private MazeRoute maze;
     private boolean mazeFrontier;
@@ -1558,7 +1559,10 @@ public final class Cruise {
                 if (steps + 2 * (horizon + BURN_SPREAD * (BURN_SPREAD + CLEARANCE_TICKS)) <= limit) {
                     attempts++;
                     var d = checkExit(preview);
-                    if (d != null) return d;
+                    if (d != null) {
+                        lowPass = true;
+                        return d;
+                    }
                     if (fault.result() == Replay.Result.UNKNOWN && unknown == null) unknown = fault;
                 }
                 exit = null;
@@ -1569,7 +1573,7 @@ public final class Cruise {
                 : rejected("UNKNOWN", unknown, attempts);
     }
 
-    private record Trial(Estimate estimate, double turns, int coast) {
+    private record Trial(Estimate estimate, double turns, int coast, boolean lowPass) {
         boolean within(Estimate bound) {
             return estimate.ticks <= bound.ticks && estimate.rockets <= bound.rockets;
         }
@@ -1629,13 +1633,13 @@ public final class Cruise {
             if (layered && f.mode() == Mode.GLIDE && pilot.stalledPassage()) return null;
             if (pilot.atMazeExit()) {
                 if (f.mode() != Mode.GLIDE || pilot.remainingRockets(f) <= 1) return null;
-                return new Trial(new Estimate(f.tick() - startTick, f.requested() - spent, "PREFIX"), turns, coast);
+                return new Trial(new Estimate(f.tick() - startTick, f.requested() - spent, "PREFIX"), turns, coast, pilot.lowPass);
             }
             if (!rolling && maze == null && route != null && (route.reachedSky(view, f.position())
                     || f.tick() - startTick >= HORIZON && pilot.corridor != null
                     && pilot.corridor.nearFrontier(f.position(), 10))) {
                 if (route.waypoint() && pilot.remainingRockets(f) <= 1) return null;
-                return new Trial(new Estimate(f.tick() - startTick, f.requested() - spent, "PREFIX"), turns, coast);
+                return new Trial(new Estimate(f.tick() - startTick, f.requested() - spent, "PREFIX"), turns, coast, pilot.lowPass);
             }
             var decision = pilot.decide(false);
             // Per-decision limits must match live flight even on a cache hit.
@@ -1665,12 +1669,12 @@ public final class Cruise {
             // connect verified the entire unpowered suffix against this view.
             if (!pilot.arrival.isEmpty())
                 return new Trial(new Estimate(pilot.arrivalTick - startTick + pilot.arrival.size(),
-                        f.requested() - spent, "PREFIX"), turns, coast);
+                        f.requested() - spent, "PREFIX"), turns, coast, pilot.lowPass);
             pilot.sample(early, offset);
         }
         return pilot.frame.result() == Replay.Result.SUCCESS
                 ? new Trial(new Estimate(pilot.frame.tick() - startTick, pilot.frame.requested() - spent,
-                        "PREFIX"), turns, coast) : null;
+                        "PREFIX"), turns, coast, pilot.lowPass) : null;
     }
 
     private void sample(boolean early, int offset) {
@@ -1833,7 +1837,10 @@ public final class Cruise {
         // onsets with every duration. Otherwise test the middle first and
         // cover the rest once for a route rescued by another controller.
         boolean lastClimb = ascending && remainingRockets(frame) == 1;
-        boolean retry = trialEstimate == null && plan != null && plan.tracking != NORMAL;
+        // Releasing a low pass into a turn depends on the number of
+        // remaining impulses. Check each duration on the same launch.
+        if (a.lowPass != b.lowPass) return false;
+        boolean retry = a.lowPass || trialEstimate == null && plan != null && plan.tracking != NORMAL;
         if ((checkMiddle || ascending || layered || retry) && stock(frame)) {
             int extra = lastClimb ? 2 * BURN_SPREAD : retry ? BURN_SPREAD + 1 : 2;
             for (int i = 0; i < extra; i++) {
@@ -1850,7 +1857,7 @@ public final class Cruise {
                 }
                 int limit = retry ? completionLimit(plan) : trialLimit(plan);
                 var sample = simulate(view, plan, limitTurns, early, offset, limit);
-                if (!acceptable(sample)) return false;
+                if (!acceptable(sample) || sample.lowPass != a.lowPass) return false;
                 ticks = max(ticks, sample.estimate.ticks);
                 rockets = max(rockets, sample.estimate.rockets);
                 slow = max(slow, sample.coast);
