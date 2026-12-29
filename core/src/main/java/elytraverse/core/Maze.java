@@ -1,0 +1,184 @@
+package elytraverse.core;
+
+import static elytraverse.core.Guidance.dist;
+import static elytraverse.core.Terrain.*;
+import static java.lang.Math.*;
+
+import java.util.*;
+
+/** A bounded geometric fallback. Flight dynamics and landing still require a trial. */
+final class Maze {
+    // A three-cell-wide passage contains a lattice coordinate on every axis.
+    // Use the same lattice from both ends, including at negative coordinates.
+    private static final int STEP = 3;
+    private static final int EXPANSIONS = 3600;
+    private static final int SHORTCUT = 6;
+    private static final double MARGIN = .1;
+    private static final int LENGTH = 2 * Corridor.RANGE;
+    private static final int[][] AXES = {
+        {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
+    };
+
+    private final Terrain map;
+    private final int weight;
+    private int reads = 100_000;
+
+    private Maze(Terrain map, double distance) {
+        this.map = map;
+        // Spend more of the fixed budget on local detours for short trips.
+        // Longer routes need both fronts to make faster progress.
+        weight = distance <= 128 ? 3 : 6;
+    }
+
+    static List<Vec> find(Terrain map, Vec start, Vec goal) {
+        double distance = dist(start, goal);
+        if (distance == 0 || distance > LENGTH) return List.of();
+        return new Maze(map, distance).search(start, goal);
+    }
+
+    private static Vec point(Cell p) {
+        return new Vec(p.x() + .5, p.y() + (1 - GLIDING) / 2, p.z() + .5);
+    }
+
+    private record Node(Cell cell, Node parent, double cost, double key) {}
+
+    private final class Front {
+        final Vec target;
+        final Map<Cell, Node> best = new HashMap<>();
+        final Set<Cell> closed = new HashSet<>();
+        final PriorityQueue<Node> queue = new PriorityQueue<>(Comparator.comparingDouble(Node::key));
+
+        Front(Vec target) {
+            this.target = target;
+        }
+
+        void offer(Cell p, Node parent, double cost) {
+            var old = best.get(p);
+            if (old != null && old.cost <= cost) return;
+            var node = new Node(p, parent, cost, cost + weight * dist(point(p), target));
+            best.put(p, node);
+            queue.add(node);
+        }
+    }
+
+    private boolean air(int x, int y, int z) {
+        return --reads >= 0 && map.at(x, y, z).shape() == Shape.AIR;
+    }
+
+    // A mathematically tangent corner can block after a leg is split at a
+    // different arc length. Leave lateral and vertical room for the cut.
+    private boolean link(Vec from, Vec to) {
+        if (!sweep(from, to, GLIDING)) return false;
+        var delta = to.add(from.scale(-1));
+        double span = delta.horizontal();
+        if (span == 0) return true;
+        var side = new Vec(-delta.z(), 0, delta.x()).scale(MARGIN / span);
+        return offset(from, to, side) && offset(from, to, side.scale(-1));
+    }
+
+    private boolean offset(Vec from, Vec to, Vec side) {
+        var shift = side.withY(-MARGIN);
+        return sweep(from.add(shift), to.add(shift), GLIDING + 2 * MARGIN);
+    }
+
+    // Reserve the full voxel bounding box of each short sweep. A long
+    // diagonal must neither allocate nor scan a large enclosing volume.
+    private boolean sweep(Vec from, Vec to, double body) {
+        var delta = to.add(from.scale(-1));
+        int n = max(1, (int) ceil(dist(from, to) / STEP));
+        var p = from;
+        for (int i = 1; i <= n; i++) {
+            var q = i == n ? to : from.add(delta.scale((double) i / n));
+            int width = (int) (floor(max(p.x(), q.x()) + HALF_WIDTH) - floor(min(p.x(), q.x()) - HALF_WIDTH)) + 1;
+            int depth = (int) (floor(max(p.z(), q.z()) + HALF_WIDTH) - floor(min(p.z(), q.z()) - HALF_WIDTH)) + 1;
+            int height = (int) (floor(max(p.y(), q.y()) + body) - floor(min(p.y(), q.y()))) + 2;
+            reads -= width * depth * height;
+            if (reads < 0 || map.sweep(p, q.add(p.scale(-1)), body, null).kind() != Kind.CLEAR)
+                return false;
+            p = q;
+        }
+        return true;
+    }
+
+    // Attach off-grid endpoints to nearby air, without snapping through
+    // floors or turning a blocked endpoint into a passable lattice point.
+    private Front seed(Vec p, Vec target) {
+        var front = new Front(target);
+        int x = floorDiv((int) floor(p.x() - .5), STEP) * STEP;
+        // A cave snapshot stores its lowest layer at zero. Align the live
+        // lattice to the same layer, including worlds beginning below zero.
+        int y = map.bottom() + floorDiv((int) floor(p.y() - (1 - GLIDING) / 2) - map.bottom(), STEP) * STEP;
+        int z = floorDiv((int) floor(p.z() - .5), STEP) * STEP;
+        for (int i = 0; i < 8; i++) {
+            var c = new Cell(x + (i & 1) * STEP, y + (i >> 1 & 1) * STEP, z + (i >> 2) * STEP);
+            var q = point(c);
+            if (air(c.x(), c.y(), c.z()) && link(p, q)) front.offer(c, null, dist(p, q));
+        }
+        return front;
+    }
+
+    private boolean wide(int x, int y, int z) {
+        for (var axis : AXES)
+            if (!air(x + axis[0], y + axis[1], z + axis[2])) return false;
+        return true;
+    }
+
+    private List<Vec> search(Vec start, Vec goal) {
+        var forward = seed(start, goal);
+        var reverse = seed(goal, start);
+        var side = forward;
+        var other = reverse;
+        for (int i = 0; i < EXPANSIONS && reads > 0;) {
+            var node = side.queue.poll();
+            if (node == null) break;
+            var p = node.cell;
+            if (side.best.get(p) != node) continue;
+            side.closed.add(p);
+            i++;
+            var meet = other.best.get(p);
+            if (meet != null)
+                return side == forward ? join(start, node, meet, goal) : join(start, meet, node, goal);
+            // Axis edges join voxel centers. The gliding body fits entirely
+            // inside the traversed cells, so checking every cell suffices.
+            for (var axis : AXES) {
+                int x = axis[0], y = axis[1], z = axis[2];
+                var next = new Cell(p.x() + x * STEP, p.y() + y * STEP, p.z() + z * STEP);
+                if (side.closed.contains(next)) continue;
+                var old = side.best.get(next);
+                double cost = node.cost + (y == 0 ? STEP : STEP + 1);
+                if (old != null && old.cost <= cost) continue;
+                if (!air(next.x(), next.y(), next.z()) || !air(p.x() + x, p.y() + y, p.z() + z)
+                        || !air(next.x() - x, next.y() - y, next.z() - z)) continue;
+                if (!wide(next.x(), next.y(), next.z())) cost += 6 * STEP;
+                side.offer(next, node, cost);
+            }
+            var swap = side;
+            side = other;
+            other = swap;
+        }
+        return List.of();
+    }
+
+    private List<Vec> join(Vec start, Node a, Node b, Vec goal) {
+        var path = new ArrayList<Vec>();
+        for (var n = a; n != null; n = n.parent) path.add(point(n.cell));
+        if (!start.equals(path.getLast())) path.add(start);
+        Collections.reverse(path);
+        for (var n = b.parent; n != null; n = n.parent) path.add(point(n.cell));
+        if (!goal.equals(path.getLast())) path.add(goal);
+
+        // Retain the verified axis edges whenever a shortcut clips a corner.
+        var result = new ArrayList<Vec>();
+        result.add(start);
+        double length = 0;
+        for (int i = 0; i + 1 < path.size();) {
+            int j = i + 1;
+            while (j + 1 < path.size() && j < i + SHORTCUT && link(path.get(i), path.get(j + 1))) j++;
+            length += dist(path.get(i), path.get(j));
+            if (length > LENGTH) return List.of();
+            result.add(path.get(j));
+            i = j;
+        }
+        return List.copyOf(result);
+    }
+}

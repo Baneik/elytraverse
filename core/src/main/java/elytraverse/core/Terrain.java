@@ -167,6 +167,10 @@ public final class Terrain {
         return emptySweeps;
     }
 
+    int bottom() {
+        return known.min.y;
+    }
+
     private int index(int x, int y, int z) {
         return ((x - known.min.x) * depth + z - known.min.z) * layers + ((y - known.min.y) >> 6);
     }

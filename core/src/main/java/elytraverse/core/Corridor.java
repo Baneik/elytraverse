@@ -31,6 +31,10 @@ final class Corridor {
         return result;
     }
 
+    static Corridor trail(List<Vec> points, boolean last) {
+        return new Corridor(points, last ? End.LANDING : End.WAYPOINT);
+    }
+
     Corridor follow(Tracking mode) {
         return new Corridor(path, end, mode);
     }
@@ -114,6 +118,14 @@ final class Corridor {
         return frontier() || waypoint() ? goal.y() + 8 : min(path.getLast().y() - .5, goal.y() + 8);
     }
 
+    // A low entry into the last gallery need not pin the glider to the
+    // entrance height while it burns off speed above an open pad.
+    static Vec mazeApproach(Terrain map, Vec goal) {
+        var high = goal.withY(goal.y() + 9.5);
+        return new Search(map, End.LANDING).passage(goal.withY(goal.y() + .5), high)
+                ? high : goal.withY(goal.y() + 2.5);
+    }
+
     boolean nearFrontier(Vec p, double distance) {
         if (waypoint()) return Guidance.dist(p, endpoint()) < distance && remaining(p) < distance;
         return end == End.FRONTIER && path.getLast().add(p.scale(-1)).horizontal() < distance;
@@ -165,7 +177,7 @@ final class Corridor {
         return hypot(v.horizontal(), v.y());
     }
 
-    private static double projection(Vec delta, Vec p) {
+    static double projection(Vec delta, Vec p) {
         double square = delta.x() * delta.x() + delta.y() * delta.y() + delta.z() * delta.z();
         double dot = delta.x() * p.x() + delta.y() * p.y() + delta.z() * p.z();
         return square < 1e-6 ? 1 : clamp(dot / square, 0, 1);
@@ -183,6 +195,26 @@ final class Corridor {
 
     Vec ahead(Vec p, boolean observed) {
         return ahead(p, observed, LOOK);
+    }
+
+    static boolean clearTrail(Terrain map, List<Vec> points) {
+        return clearTrail(map, points, 1, points.getFirst());
+    }
+
+    private static boolean clearTrail(Terrain map, List<Vec> points, int next, Vec start) {
+        var check = new Search(map, End.WAYPOINT);
+        for (int i = next; i < points.size(); i++) {
+            if (!check.passage(start, points.get(i))) return false;
+            start = points.get(i);
+        }
+        return true;
+    }
+
+    boolean clearAhead(Terrain map, Vec p) {
+        var at = project(p);
+        var a = path.get(at.segment);
+        var delta = path.get(at.segment + 1).add(a.scale(-1));
+        return clearTrail(map, path, at.segment + 1, a.add(delta.scale(at.fraction)));
     }
 
     private record Projection(int segment, double fraction) {}
