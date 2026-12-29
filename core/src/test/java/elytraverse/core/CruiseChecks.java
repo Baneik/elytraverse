@@ -684,6 +684,8 @@ final class CruiseChecks {
         LowPassChecks.check();
         CoastChecks.check();
         CoastTurnChecks.check();
+        CoastDiveChecks.check();
+        LastImpulseChecks.check();
         RecoveryLandingChecks.check();
         DiversionPriorityChecks.check();
         LayeredBrakeChecks.check();

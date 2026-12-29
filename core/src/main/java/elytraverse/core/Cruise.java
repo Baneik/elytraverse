@@ -985,7 +985,7 @@ public final class Cruise {
             // Expiry is only observed after the move. Both branches must still share
             // this command, then the coasting branch can turn back toward the goal.
             boolean maneuver = i < duration || extended && f.boostLeft() > 0;
-            var c = i == 0 ? first : alt == HOLD ? bridge.at(f.tick())
+            var c = i == 0 ? first : alt == HOLD ? bridge.at(f)
                     : guide(f, Power.COAST, maneuver ? alt : follow, climbPitch, ridge);
             if (alt == EXIT && c.actions().contains(IGNITE)
                     && (!canIgnite(f) || mayLeaveOwner(f.velocity().scale(Plan.DELAY)))) {
@@ -1094,18 +1094,23 @@ public final class Cruise {
                 d.targetKnown(), d.ignitionDeferred(), d.evidence());
     }
 
-    private record Bridge(Control first, int pivot, Control second) {
-        Control at(int tick) {
-            return tick < pivot ? first : second;
+    private interface CoastGuide {
+        Control at(Replay.Frame f);
+    }
+
+    private record Bridge(Control first, int pivot, Control second) implements CoastGuide {
+        @Override
+        public Control at(Replay.Frame f) {
+            return f.tick() < pivot ? first : second;
         }
     }
 
-    private Bridge bridge;
+    private CoastGuide bridge;
 
-    private Decision tryBridge(Bridge candidate, int horizon) {
+    private Decision tryBridge(CoastGuide candidate, int horizon) {
         bridge = candidate;
         nominal = alternative = null;
-        var command = bridge.at(frame.tick());
+        var command = bridge.at(frame);
         if (!check(current, horizon, HOLD, horizon, 0, command, null)) {
             bridge = null;
             return null;
@@ -1186,6 +1191,16 @@ public final class Cruise {
                 if (steps + horizon * (BURN_SPREAD + 2) > SEARCH_LIMIT) break;
                 var across = new Control(1, look(heading + side * PI / 2, 0), Set.of());
                 var next = tryBridge(new Bridge(across, frame.tick() + 1, reverse), horizon);
+                if (next != null) return next;
+            }
+
+            // Fixed headings can clear the near lip but miss the opening
+            // beyond it. Rejoin the moving guide after a short diagonal dive.
+            // Keep the pivot fixed across observations and verify every
+            // possible burnout without another ignition or a landing.
+            for (int turn : new int[] {2, 3}) {
+                if (steps + horizon * (BURN_SPREAD + 2) > SEARCH_LIMIT) break;
+                var next = tryBridge(f -> guide(f, Power.COAST, f.tick() < corner ? turn : 0, -25, ridge), horizon);
                 if (next != null) return next;
             }
         }
@@ -2240,10 +2255,30 @@ public final class Cruise {
             correcting = true;
             choice = decideOnce(preview, wholeRoute, true);
         }
+        if (!trial && !predicting && !wholeRoute && !recovering && choice.status().equals("ROUTE_SEARCH")
+                && frame.boostLeft() == 1 && frame.velocity().y() > 0 && arrival.isEmpty()
+                && spent + steps + 2 * (HORIZON + CLEARANCE_TICKS) <= SEARCH_LIMIT)
+            choice = brakeLastImpulse(preview, choice);
         if (spent == 0) return choice;
         steps += spent;
         return new Decision(choice.status(), choice.command(), choice.preview(), steps,
                 choice.targetKnown(), choice.ignitionDeferred(), choice.evidence());
+    }
+
+    // Holding a dive after burnout can cost the glide. Brake for one tick
+    // only, then rejoin the guide on both the powered and coasting branches.
+    private Decision brakeLastImpulse(boolean preview, Decision refusal) {
+        nominal = alternative = null;
+        extended = deferred = false;
+        proximity = Proximity.CLEAR;
+        var points = preview ? new ArrayList<Replay.Frame>() : null;
+        if (preview) points.add(frame);
+        var cmd = guide(frame, Power.COAST, GLIDE_BRAKE, MANEUVER_PITCH, ridge);
+        if (!check(current, HORIZON, GLIDE_BRAKE, 1, MANEUVER_PITCH, cmd, points)
+                || proximity != Proximity.CLEAR || nominal.frame.impact() != null)
+            return failed(refusal.status(), refusal.evidence());
+        return new Decision("PREFIX", cmd, preview ? List.copyOf(points) : List.of(),
+                steps, seen, false, null);
     }
 
     private boolean canCorrect() {
