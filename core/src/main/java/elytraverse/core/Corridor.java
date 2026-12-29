@@ -11,7 +11,7 @@ final class Corridor {
     private final List<Vec> path;
     private enum End { LANDING, DETOUR, FRONTIER, WAYPOINT, SKY }
     private final End end;
-    enum Tracking { NORMAL, CLOSE, COAST }
+    enum Tracking { NORMAL, CLOSE, DAMPED, COAST }
     final Tracking tracking;
     private int first;
 
@@ -37,6 +37,10 @@ final class Corridor {
 
     Corridor follow(Tracking mode) {
         return new Corridor(path, end, mode);
+    }
+
+    boolean closeTracking() {
+        return tracking == Tracking.CLOSE || tracking == Tracking.DAMPED;
     }
 
     boolean reachedSky(Terrain map, Vec p) {
@@ -189,7 +193,7 @@ final class Corridor {
         return ahead(p, false, switch (tracking) {
             case NORMAL -> LOOK;
             case COAST -> LOOK - 1;
-            case CLOSE -> clamp(2.5 + length(v), 3, LOOK);
+            case CLOSE, DAMPED -> clamp(2.5 + length(v), 3, LOOK);
         });
     }
 

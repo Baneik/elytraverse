@@ -374,6 +374,10 @@ final class CruiseChecks {
         require(close.aim(p, Vec.ZERO).z() < close.aim(p, v).z()
                         && close.aim(p, v).z() < leg.aim(p, v).z(),
                 "close tracking varies with speed without changing the original");
+        var damped = close.follow(Corridor.Tracking.DAMPED).copy();
+        require(damped.closeTracking() && damped.tracking == Corridor.Tracking.DAMPED
+                        && damped.aim(p, v).equals(close.aim(p, v)),
+                "damping must preserve the close guide across trial copies");
         var launch = new Cruise(input, map, 1).decide(true);
         require(launch.command() != null && !launch.targetKnown(), "flight-checked narrow departure");
         visible[0] = 96;

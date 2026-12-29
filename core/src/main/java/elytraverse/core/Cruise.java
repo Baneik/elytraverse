@@ -610,6 +610,7 @@ public final class Cruise {
             // Gliding turns more slowly than a powered turn. Lead the
             // position further to damp the lateral velocity on entry.
             double damping = anticipate ? leadTime : f.boostLeft() > 0 ? 1 : GLIDE_LEAD;
+            if (corridor.tracking == DAMPED && !busy && !deploy) damping += .5;
             yaw = bearing(offset.add(v.scale(-damping)));
             boost = (d > 15 || ascending && h < 0 || entering(p))
                     && (s < BOOST_SPEED && offset.y() > -3 || offset.y() - v.y() * 4 > 2.5);
@@ -1521,7 +1522,11 @@ public final class Cruise {
                 : rejected("UNKNOWN", unknown, attempts);
     }
 
-    private record Trial(Estimate estimate, double turns, int coast) {}
+    private record Trial(Estimate estimate, double turns, int coast) {
+        boolean within(Estimate bound) {
+            return estimate.ticks <= bound.ticks && estimate.rockets <= bound.rockets;
+        }
+    }
 
     // A slow-flight improvement must not displace the original verification
     // or the turn-smoothing pass. Only this last comparison gets extra work.
@@ -1652,7 +1657,7 @@ public final class Cruise {
         if (!verifiedExit(view, plan)) return false;
         // Tight turns are sensitive to one-tick shifts. Cross both onsets
         // with every duration, skipping the four pairs checked above.
-        if (plan.tracking == CLOSE) {
+        if (plan.closeTracking()) {
             for (int offset = 0; offset <= BURN_SPREAD; offset++) {
                 if (offset != 2 && offset != 0 && simulate(view, plan, false, true, offset) == null) return false;
                 if (offset != 9 && offset != BURN_SPREAD && simulate(view, plan, false, false, offset) == null) return false;
@@ -1740,8 +1745,7 @@ public final class Cruise {
     private boolean acceptable(Trial sample) {
         // Each alternative timing must improve on the original pair's mean
         // turn cost without increasing either estimated resource maximum.
-        return sample != null && (!anticipate || sample.estimate.rockets <= trialEstimate.rockets
-                && sample.estimate.ticks <= trialEstimate.ticks && sample.turns * 2 < bestTurns);
+        return sample != null && (!anticipate || sample.within(trialEstimate) && sample.turns * 2 < bestTurns);
     }
 
     private boolean verify(Terrain view, Corridor plan, boolean limitTurns) {
@@ -1756,6 +1760,25 @@ public final class Cruise {
         if (!acceptable(a)) return false;
         var b = stock(frame) ? simulate(view, plan, limitTurns, false, BURN_SPREAD) : a;
         if (!acceptable(b)) return false;
+        // On a steep return to a shaft, the braking aim can cross the
+        // centerline repeatedly. Compare a half-tick more glide damping
+        // before committing the remaining budget to all interior burns.
+        if (trialEstimate == null && ascending && plan != null && plan.tracking == CLOSE
+                && frame.mode() == Mode.GROUND && remainingRockets(frame) > 1
+                && min(a.turns, b.turns) >= TURN_COST && min(a.coast, b.coast) >= 2 * HORIZON) {
+            var damped = plan.follow(DAMPED);
+            int limit = completionLimit(plan);
+            var early = simulate(view, damped, limitTurns, true, 0, limit);
+            if (early != null && early.within(a.estimate)) {
+                var late = simulate(view, damped, limitTurns, false, BURN_SPREAD, limit);
+                if (late != null && late.within(b.estimate)
+                        && early.turns + late.turns + TURN_COST < a.turns + b.turns) {
+                    plan = damped;
+                    a = early;
+                    b = late;
+                }
+            }
+        }
         int ticks = max(a.estimate.ticks, b.estimate.ticks);
         int rockets = max(a.estimate.rockets, b.estimate.rockets);
         int slow = max(a.coast, b.coast);
@@ -2173,7 +2196,7 @@ public final class Cruise {
         }
         // An unsampled timing may defeat both controllers. Keep the extra
         // four commands for live recovery; trials must pass without that help.
-        if (!trial && !correcting && corridor != null && corridor.tracking != CLOSE && choice.status().equals("ROUTE_SEARCH")
+        if (!trial && !correcting && corridor != null && !corridor.closeTracking() && choice.status().equals("ROUTE_SEARCH")
                 && hasReserve(frame) && canCorrect()) {
             spent += steps;
             correcting = true;
@@ -2562,7 +2585,7 @@ public final class Cruise {
         int directions = DIRECTIONS + (glideFirst ? 2 : 0);
         var retries = new ArrayList<Integer>();
         int longest = 0;
-        int adjust = corridor != null && (correcting || corridor.tracking == CLOSE) && !conserve && canCorrect() ? ADJUSTMENTS : 0;
+        int adjust = corridor != null && (correcting || corridor.closeTracking()) && !conserve && canCorrect() ? ADJUSTMENTS : 0;
         // Below the usual descent reserve, a rolling corridor can still
         // leave room to turn. Check this as a separate candidate so tight
         // exits and early burnout can still use the original braking guide.
