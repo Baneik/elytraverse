@@ -271,6 +271,43 @@ final class NavigationChecks {
                             + camera.xRot());
     }
 
+    private static void seeds(Minecraft mc) {
+        var book = Places.get(mc);
+        if (book == null || book.seed() == null || book.seed() != mc.getSingleplayerServer().overworld().getSeed())
+            throw new AssertionError("missing integrated world seed");
+        var address = java.util.UUID.randomUUID() + ".invalid";
+        var store = ServerSeed.forServer(address);
+        var path = store.file();
+        if (store.readOnly() || store.value() != null || Files.exists(path)
+                || !path.equals(ServerSeed.forServer("  " + address.toUpperCase(java.util.Locale.ROOT) + " ").file())
+                || path.equals(ServerSeed.forServer(address + ":25566").file())
+                || path.toString().contains(address))
+            throw new AssertionError("seed scope");
+        try {
+            try {
+                for (long n : new long[] {Long.MIN_VALUE, Long.MAX_VALUE, 0}) {
+                    if (!store.save(n) || !Long.valueOf(n).equals(ServerSeed.forServer(address).value()))
+                        throw new AssertionError("server seed round trip");
+                }
+                if (!store.save(null) || ServerSeed.forServer(address).value() != null)
+                    throw new AssertionError("seed clear");
+                for (String invalid : List.of("", "1.0", "2e4", "9223372036854775808", "[]", "4".repeat(129))) {
+                    Files.writeString(path, invalid);
+                    var damaged = ServerSeed.forServer(address);
+                    if (!damaged.readOnly() || damaged.value() != null || damaged.save(2L)
+                            || !Files.readString(path).equals(invalid))
+                        throw new AssertionError("damaged seed file");
+                }
+                if (store.save(1L)) throw new AssertionError("overwritten external change");
+            } finally {
+                Files.deleteIfExists(path);
+            }
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+        System.out.println("SEED storage and integrated server verified");
+    }
+
     private static void placeFiles(Minecraft mc) {
         try {
             var file = Files.createTempFile("elytraverse-places-", ".json");
@@ -322,6 +359,7 @@ final class NavigationChecks {
         var keys = ctx.getInput();
         ctx.runOnClient(
                 mc -> {
+                    seeds(mc);
                     placeFiles(mc);
                     placeSupport();
                     var settings = Settings.INSTANCE;
@@ -355,6 +393,8 @@ final class NavigationChecks {
                             throw new AssertionError("Wrong language for " + language);
                     }
                     long buttons = screen.children().stream().filter(Button.class::isInstance).count();
+                    if (screen.children().stream().filter(EditBox.class::isInstance).count() != 2)
+                        throw new AssertionError("manual seed entry in singleplayer");
                     if (buttons != 10) throw new AssertionError("unexpected strategy controls " + buttons);
                     if (!tr("display.opacity", 75).endsWith("75%")
                             || !tr("chat.rerouted", "100% 云").contains("100% 云"))

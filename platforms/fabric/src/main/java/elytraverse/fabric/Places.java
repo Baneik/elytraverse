@@ -19,6 +19,7 @@ final class Places {
     final RouteCache routes = new RouteCache();
     final SeedPrediction prediction = new SeedPrediction();
     final Path file;
+    private Long seed;
     private List<Place> saved = List.of();
     private boolean broken;
     private static Places current;
@@ -29,31 +30,58 @@ final class Places {
         reload();
     }
 
-    private static Path fileFor(Minecraft mc) {
+    private static Places open(Minecraft mc) {
         String dimension = GameData.dimension(mc.level);
         var server = mc.getSingleplayerServer();
-        if (server == null) return serverFile(mc.getCurrentServer().ip, dimension);
+        if (server == null) {
+            String address = mc.getCurrentServer().ip;
+            var places = new Places(mc.level, serverFile(address, dimension));
+            places.seed = ServerSeed.forServer(address).value();
+            return places;
+        }
+        long seed = server.overworld().getSeed();
         var save = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
-        return scopedFile(save + "\n" + server.overworld().getSeed(), dimension);
+        var places = new Places(mc.level, scopedFile("places", save + "\n" + seed + "\n" + dimension));
+        places.seed = seed;
+        return places;
+    }
+
+    private static String serverScope(String address) {
+        return "server\n" + address.strip().toLowerCase(Locale.ROOT);
     }
 
     static Path serverFile(String address, String dimension) {
-        return scopedFile("server\n" + address.strip().toLowerCase(Locale.ROOT), dimension);
+        return scopedFile("places", serverScope(address) + "\n" + dimension);
     }
 
-    private static Path scopedFile(String origin, String dimension) {
-        String scope = origin + "\n" + dimension;
+    static Path serverSeedFile(String address) {
+        return scopedFile("seeds", serverScope(address));
+    }
+
+    private static Path scopedFile(String folder, String scope) {
         var id = UUID.nameUUIDFromBytes(scope.getBytes(StandardCharsets.UTF_8));
-        return Settings.ROOT.resolve("places").resolve(id + ".json");
+        return Settings.ROOT.resolve(folder).resolve(id + ".json");
     }
 
     static Places get(Minecraft mc) {
         if (!Elytraverse.available(mc)) return null;
         if (current == null || !current.valid(mc)) {
             reset();
-            current = new Places(mc.level, fileFor(mc));
+            current = open(mc);
         }
         return current;
+    }
+
+    Long seed() {
+        return seed;
+    }
+
+    static void seedChanged(Minecraft mc) {
+        // The editor remains usable after server flight has been switched off.
+        if (current == null || current.world != mc.level || !Elytraverse.remote(mc)) return;
+        current.prediction.clear();
+        current.routes.clear();
+        current.seed = ServerSeed.forServer(mc.getCurrentServer().ip).value();
     }
 
     static void reset() {

@@ -11,6 +11,7 @@ import static elytraverse.fabric.Settings.INSTANCE;
 
 import net.minecraft.client.gui.components.*;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.chat.Component;
 
 import com.mojang.blaze3d.platform.InputConstants;
@@ -52,6 +53,11 @@ final class NavigationScreen extends GameScreen {
     private Place editing, deleting;
     private String[] draft;
     private Button save;
+    private ServerSeed seedStore;
+    private ClientPacketListener seedConnection;
+    private String seedText;
+    private EditBox seedBox;
+    private boolean seedEdited;
 
     NavigationScreen(Screen parent, Page page) {
         super(Component.literal(page == Page.SELECT ? tr("menu.select") : tr("menu.title")));
@@ -108,6 +114,7 @@ final class NavigationScreen extends GameScreen {
         left = (width - 300) / 2;
         top = (height - 228) / 2;
         rows.clear();
+        seedBox = null;
         if (!choosing())
             for (Page tab : Page.values())
                 if (tab != Page.SELECT) {
@@ -164,6 +171,7 @@ final class NavigationScreen extends GameScreen {
                         || seconds > Integer.MAX_VALUE / 20.
                         || (!cap.isBlank() && (n < 0 || n > RocketSupply.MAX)))
                     throw new NumberFormatException();
+                if (!saveSeed()) return false;
                 INSTANCE.delay = (int) Math.ceil(seconds * 20);
                 INSTANCE.cap = n;
                 INSTANCE.endurance = endurance;
@@ -184,23 +192,70 @@ final class NavigationScreen extends GameScreen {
         return enabled ? tr("common.on") : tr("common.off");
     }
 
+    private void seedField() {
+        if (seedConnection != minecraft.getConnection()) {
+            seedConnection = minecraft.getConnection();
+            seedStore = ServerSeed.forServer(minecraft.getCurrentServer().ip);
+            seedText = Objects.toString(seedStore.value(), "");
+            seedEdited = false;
+        }
+        seedBox = input(tr("strategy.seed_hint"), seedText, 144, 167, 156, text -> {
+            seedText = text;
+            seedEdited = true;
+        });
+        seedBox.setTooltip(Tooltip.create(Component.literal(tr("strategy.seed_tip"))));
+        if (seedStore.readOnly()) {
+            seedBox.active = false;
+            notice = tr("strategy.seed_read_only");
+        }
+    }
+
+    // Never persist a partial number on every keystroke, or transfer an edit
+    // to a different connection when Minecraft replaces the current screen.
+    private boolean saveSeed() {
+        seedEdited = false;
+        if (seedStore == null || seedStore.readOnly() || !Elytraverse.remote(minecraft)
+                || seedConnection != minecraft.getConnection()) return true;
+        Long next;
+        try {
+            next = seedText.isBlank() ? null : Long.valueOf(seedText.strip());
+        } catch (NumberFormatException e) {
+            notice = tr("strategy.seed_invalid");
+            return false;
+        }
+        if (Objects.equals(next, seedStore.value())) return true;
+        if (!seedStore.save(next)) {
+            notice = tr("strategy.seed_failed");
+            return false;
+        }
+        Places.seedChanged(minecraft);
+        notice = tr(next == null ? "strategy.seed_cleared" : "strategy.seed_saved");
+        return true;
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (seedBox != null && seedEdited && !seedBox.isFocused()) saveSeed();
+    }
+
     private void strategy() {
-        input(tr("strategy.seconds"), delay, 144, 55, 94, s -> delay = s);
+        input(tr("strategy.seconds"), delay, 144, 47, 94, s -> delay = s);
         button(
                 tr("strategy.instant"),
                 244,
-                55,
+                47,
                 56,
                 () -> {
                     delay = "0";
                     rebuildWidgets();
                 });
-        input(tr("common.auto"), cap, 144, 82, 94, s -> cap = s)
+        input(tr("common.auto"), cap, 144, 71, 94, s -> cap = s)
                 .setTooltip(Tooltip.create(Component.literal(tr("strategy.glide_only"))));
         button(
                 tr("common.reset"),
                 244,
-                82,
+                71,
                 56,
                 () -> {
                     cap = "";
@@ -209,7 +264,7 @@ final class NavigationScreen extends GameScreen {
         button(
                 tr("strategy.restore", toggle(INSTANCE.restore)),
                 0,
-                109,
+                95,
                 146,
                 () -> {
                     INSTANCE.restore = !INSTANCE.restore;
@@ -218,7 +273,7 @@ final class NavigationScreen extends GameScreen {
         button(
                 tr("strategy.camera", toggle(INSTANCE.autoThirdPerson)),
                 154,
-                109,
+                95,
                 146,
                 () -> {
                     INSTANCE.autoThirdPerson = !INSTANCE.autoThirdPerson;
@@ -227,24 +282,25 @@ final class NavigationScreen extends GameScreen {
         button(
                 tr("strategy.endurance", toggle(endurance)),
                 0,
-                136,
+                119,
                 endurance ? 146 : 300,
                 () -> {
                     notice = "";
                     endurance = !endurance;
                     rebuildWidgets();
                 });
-        if (endurance) input("Y", floor, 238, 136, 62, s -> floor = s);
+        if (endurance) input("Y", floor, 238, 119, 62, s -> floor = s);
         if (Elytraverse.remote(minecraft)) {
-            button(tr("strategy.server", toggle(Elytraverse.available(minecraft))), 0, 163, 146, () -> {
+            button(tr("strategy.server", toggle(Elytraverse.available(minecraft))), 0, 143, 146, () -> {
                 Elytraverse.toggleTrial(minecraft);
                 book = Places.get(minecraft);
                 rebuildWidgets();
             }).active = Elytraverse.active == null;
-            button(tr("strategy.logout", toggle(INSTANCE.disconnectOnDiversion)), 154, 163, 146, () -> {
+            button(tr("strategy.logout", toggle(INSTANCE.disconnectOnDiversion)), 154, 143, 146, () -> {
                 INSTANCE.disconnectOnDiversion = !INSTANCE.disconnectOnDiversion;
                 rebuildWidgets();
             });
+            seedField();
         }
     }
 
@@ -673,14 +729,19 @@ final class NavigationScreen extends GameScreen {
                                 : title;
         g.centeredText(font, heading, width / 2, top + 4, WHITE);
         if (page == Page.STRATEGY) {
-            line(g, tr("strategy.delay"), 0, 61);
-            line(g, tr("strategy.limit"), 0, 88);
-            if (endurance) line(g, tr("strategy.floor"), 154, 142);
+            line(g, tr("strategy.delay"), 0, 53);
+            line(g, tr("strategy.limit"), 0, 77);
+            if (endurance) line(g, tr("strategy.floor"), 154, 125);
+            if (seedBox != null) line(g, tr("strategy.seed"), 0, 173);
+            else if (Elytraverse.local(minecraft)) {
+                line(g, tr("strategy.seed"), 0, 149);
+                line(g, tr("strategy.seed_auto"), 144, 149);
+            }
             if (cap.strip().equals("0")) line(g, tr("strategy.glide_short"), 0, 191);
         } else if (page == Page.KEYS) {
             for (var key : FlightKeys.values()) line(g, tr(key.titleKey), 0, bindingRow(key) + 6);
         } else if (page == Page.PLACES || choosing()) renderPlaces(g);
-        String hint = INSTANCE.readOnly ? tr("menu.read_only") : notice;
+        String hint = INSTANCE.readOnly && notice.isEmpty() ? tr("menu.read_only") : notice;
         g.text(
                 font,
                 fit(font, hint, choosing() ? 240 : 194),

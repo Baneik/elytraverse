@@ -7,6 +7,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.multiplayer.ServerData;
@@ -70,12 +71,64 @@ public final class DedicatedChecks implements ClientModInitializer {
         return count;
     }
 
-    private void toggle(NavigationScreen screen, String key) {
-        String label = tr(key, tr("common.off"));
+    private void press(NavigationScreen screen, String label) {
         var button = screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
                 .filter(b -> b.active && b.getMessage().getString().equals(label)).findFirst()
                 .orElseThrow();
         BatchWorld.press(button);
+    }
+
+    private EditBox seedField(NavigationScreen screen) {
+        return screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
+                .toList().getLast();
+    }
+
+    private void serverSettings(Minecraft mc) {
+        String address = mc.getCurrentServer().ip;
+        // Exercise all 64 bits without using the actual test world's seed.
+        Long sample = Long.MIN_VALUE + 1;
+        var screen = new NavigationScreen(null, NavigationScreen.Page.STRATEGY);
+        Game.open(mc, screen);
+        var input = seedField(screen);
+        input.setFocused(true);
+        input.setValue("0");
+        screen.tick();
+        if (ServerSeed.forServer(address).value() != null)
+            throw new AssertionError("Persisted a partial seed while typing");
+        input.setFocused(false);
+        screen.tick();
+        if (!Long.valueOf(0).equals(ServerSeed.forServer(address).value()))
+            throw new AssertionError("Seed not saved on focus loss");
+        input.setValue(sample.toString());
+        screen.onClose();
+        if (Game.screen(mc) != null || !sample.equals(ServerSeed.forServer(address).value()))
+            throw new AssertionError("Server seed not saved on close");
+        if (!sample.equals(ServerSeed.forServer(" " + address + " ").value())
+                || ServerSeed.forServer("other.invalid").value() != null)
+            throw new AssertionError("Incorrect server seed scope");
+        if (Elytraverse.available(mc) || Places.get(mc) != null || Elytraverse.active != null)
+            throw new AssertionError("Editing the seed enabled navigation");
+
+        screen = new NavigationScreen(null, NavigationScreen.Page.STRATEGY);
+        Game.open(mc, screen);
+        if (!sample.toString().equals(seedField(screen).getValue()))
+            throw new AssertionError("Server seed did not round-trip");
+        seedField(screen).setValue("9223372036854775808");
+        screen.onClose();
+        if (Game.screen(mc) != screen || !sample.equals(ServerSeed.forServer(address).value()))
+            throw new AssertionError("Out-of-range seed accepted or overwrote the previous value");
+        seedField(screen).setValue(sample.toString());
+        press(screen, tr("strategy.server", tr("common.off")));
+        if (!Elytraverse.available(mc) || !sample.equals(Places.get(mc).seed()))
+            throw new AssertionError("Saved seed unavailable after opt-in");
+        press(screen, tr("strategy.logout", tr("common.off")));
+        seedField(screen).setValue("");
+        press(screen, tr("menu.display"));
+        var cleared = ServerSeed.forServer(address);
+        if (cleared.readOnly() || cleared.value() != null || Places.get(mc).seed() != null)
+            throw new AssertionError("Switching tabs did not clear the server seed");
+        screen.onClose();
+        if (!Settings.load().disconnectOnDiversion) throw new AssertionError("Exit setting not saved");
     }
 
     // Only inspect chunks the client already has. Never feed the measurement
@@ -122,12 +175,7 @@ public final class DedicatedChecks implements ClientModInitializer {
                 joined = true;
                 return;
             }
-            var screen = new NavigationScreen(null, NavigationScreen.Page.STRATEGY);
-            Game.open(mc, screen);
-            toggle(screen, "strategy.server");
-            toggle(screen, "strategy.logout");
-            screen.onClose();
-            if (!Settings.load().disconnectOnDiversion) throw new AssertionError("Exit setting not saved");
+            serverSettings(mc);
             var test = new Place("Test", 0, 80, 0, 0, null);
             var book = Places.get(mc);
             String address = mc.getCurrentServer().ip;
@@ -138,6 +186,7 @@ public final class DedicatedChecks implements ClientModInitializer {
                 throw new AssertionError("Incorrect server or dimension scope");
             if (!book.replace(null, test)) throw new AssertionError("Cannot save place");
             Places.reset();
+            if (Places.get(mc).seed() != null) throw new AssertionError("Cleared seed reappeared on reload");
             if (!Places.get(mc).ordered().equals(java.util.List.of(test)))
                 throw new AssertionError("Cannot reload place");
             joined = true;

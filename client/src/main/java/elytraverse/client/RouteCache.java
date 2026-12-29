@@ -29,7 +29,15 @@ public final class RouteCache {
     }
 
     public List<Cruise.Passage> lookup(Scenario task) {
-        return routes.getOrDefault(trip(task), List.of());
+        return lookup(trip(task));
+    }
+
+    public List<Cruise.Passage> lookup(Trip key) {
+        return routes.getOrDefault(key, List.of());
+    }
+
+    public void clear() {
+        routes.clear();
     }
 
     public void remember(Scenario task, List<Cruise.Passage> passages) {

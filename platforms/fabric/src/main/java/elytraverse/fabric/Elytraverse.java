@@ -81,7 +81,9 @@ public final class Elytraverse implements ClientModInitializer {
 
     // Permission is scoped to this connection, never to the next server the player joins.
     static void toggleTrial(Minecraft mc) {
-        if (active == null && remote(mc)) trial = trial == mc.getConnection() ? null : mc.getConnection();
+        if (active != null || !remote(mc)) return;
+        trial = trial == mc.getConnection() ? null : mc.getConnection();
+        if (trial == null) Places.reset();
     }
 
     static boolean available(Minecraft mc) {
