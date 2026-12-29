@@ -1679,12 +1679,12 @@ public final class Cruise {
             if (exploring()) {
                 if (exploration.expired(frame.tick()) || remainingRockets(frame) <= 1)
                     return failed("EXPLORATION_RESERVE", null);
-                if (corridor != null && exploration.advance(corridor, p)) {
+                if (corridor != null && exploration.advance(map, corridor, p)) {
                     corridor = null;
                     nextExtension = frame.tick();
                 }
             } else {
-                exploration.observe(p);
+                exploration.observe(map, p);
                 early = !finalVisible && frame.mode() == Mode.GLIDE && frame.tick() % 6 == 0
                         && corridor != null && corridor.frontier() && corridor.straight() && startReturn(goal, true);
             }

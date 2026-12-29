@@ -5,19 +5,40 @@ import static java.lang.Math.*;
 
 import java.util.*;
 
-/** Bounded, flight-local stack of observed positions and untried exits. */
+/** Bounded, flight-local graph of observed positions and untried exits. */
 final class Exploration {
     private static final int MAX_MARKS = 48;
     static final int MAX_RETURNS = 3;
     private static final int SPACING = 16;
     private static final int LEG = 64;
     private static final int STEP = 4, WIDTH = 33, HEIGHT = 13;
-    private record Mark(Vec position, List<Vec> exits) {}
-    private final List<Mark> trail = new ArrayList<>();
+    private enum Link { FLOWN, REVERSE, JOIN }
+
+    private static final class Mark {
+        final Vec position;
+        final List<Vec> exits = new ArrayList<>();
+        final Map<Mark, Link> links = new LinkedHashMap<>();
+
+        Mark(Vec position) {
+            this.position = position;
+        }
+
+        void flewTo(Mark next) {
+            if (this == next) return;
+            links.put(next, Link.FLOWN);
+            if (next.links.get(this) != Link.FLOWN) next.links.put(this, Link.REVERSE);
+        }
+    }
+
+    private record Path(Mark at, Path previous, double distance, double unflown) {}
+
+    private final List<Mark> marks = new ArrayList<>();
+    private Mark current, fork;
+    private final List<Mark> route = new ArrayList<>();
     private final List<Vec> retired = new ArrayList<>();
     private final List<Cruise.Passage> learned = new ArrayList<>();
     private int returns;
-    private int fork = -1, nextMark, deadline;
+    private int nextMark, deadline;
     private Vec exit, alternate;
     private boolean outbound;
 
@@ -34,19 +55,51 @@ final class Exploration {
     }
 
     void observe(Vec p) {
+        observe(null, p);
+    }
+
+    private static boolean clear(Terrain map, Vec a, Vec b) {
+        return map.sweep(a, b.add(a.scale(-1)), Terrain.GLIDING, null).kind() == Terrain.Kind.CLEAR;
+    }
+
+    void observe(Terrain map, Vec p) {
         if (active()) return;
-        for (var mark : trail)
-            if (!mark.exits.isEmpty()) mark.exits.removeIf(q -> sameOpening(p, q));
-        if (!trail.isEmpty() && dist(p, trail.getLast().position) < SPACING) return;
-        if (trail.size() == MAX_MARKS) trail.removeFirst();
-        trail.add(new Mark(p, new ArrayList<>()));
+        for (var mark : marks)
+            if (!mark.exits.isEmpty())
+                mark.exits.removeIf(q -> sameOpening(p, q) && (map == null || clear(map, p, q)));
+        if (current != null && dist(p, current.position) < SPACING) return;
+        if (marks.size() == MAX_MARKS) {
+            var oldest = marks.remove(marks.getFirst() == current ? 1 : 0);
+            for (var neighbor : oldest.links.keySet()) neighbor.links.remove(oldest);
+            oldest.links.clear();
+        }
+        var next = new Mark(p);
+        if (current != null) current.flewTo(next);
+        // Join at most one earlier visit in the same open space. Proximity
+        // across a wall, another floor or an unloaded seam proves nothing.
+        if (map != null) {
+            Mark nearest = null;
+            double gap = SPACING;
+            for (var mark : marks) {
+                double d = dist(p, mark.position);
+                if (mark == current || d >= gap || !clear(map, p, mark.position)) continue;
+                nearest = mark;
+                gap = d;
+            }
+            if (nearest != null) {
+                next.links.put(nearest, Link.JOIN);
+                nearest.links.put(next, Link.JOIN);
+            }
+        }
+        marks.add(next);
+        current = next;
     }
 
     // Sample a vertical section across the selected frontier. Multiple
     // cells in one opening must not masquerade as independent escape routes.
     void discover(Terrain map, Vec from, Vec goal, Corridor route) {
         if (active() || !route.frontier() || returns >= MAX_RETURNS) return;
-        observe(from);
+        observe(map, from);
         var end = route.endpoint();
         var axis = end.add(from.scale(-1));
         if (axis.horizontal() < 32) return;
@@ -84,7 +137,7 @@ final class Exploration {
             candidates.add(center);
         }
         candidates.sort(Comparator.comparingDouble(q -> dist(from, q) + dist(q, goal)));
-        var mark = trail.getLast();
+        var mark = current;
         int probes = 0;
         for (var q : candidates) {
             if (mark.exits.size() >= 2 || probes >= 2) break;
@@ -141,41 +194,92 @@ final class Exploration {
         return false;
     }
 
-    boolean begin(Terrain map, Replay.Frame frame, Vec goal, int rockets, int ticks, boolean early) {
-        if (active() || returns >= MAX_RETURNS || rockets < 3 || ticks < 120) return false;
-        var p = frame.position();
-        double back = 0;
-        var previous = p;
-        for (int i = trail.size() - 1; i >= 0; i--) {
-            var mark = trail.get(i);
-            back += dist(previous, mark.position);
-            previous = mark.position;
-            if (mark.exits.isEmpty() || back < LEG) continue;
-            mark.exits.removeIf(this::retired);
-            if (mark.exits.isEmpty()) continue;
-            if (!obstructed(map, p, goal, early)) return false;
-            // Reserve time for the approach and at least one subsequent
-            // ignition. These are admission estimates, never collision proof.
-            alternate = null;
-            double travel = 0;
-            for (var candidate : mark.exits) {
-                double cost = back + dist(mark.position, candidate);
-                if (cost > (rockets - 1) * 72.0 || cost + dist(candidate, goal) + 80 > ticks) continue;
-                if (exit == null) exit = candidate;
-                else alternate = candidate;
-                travel = max(travel, cost);
+    // The graph only ranks alternatives. Even a previously flown link must
+    // be rebuilt and tested from the actual velocity before it can be used.
+    private Map<Mark, Path> paths(Terrain map, Vec p) {
+        var order = Comparator.comparingDouble(Path::distance).thenComparingDouble(Path::unflown);
+        var queue = new PriorityQueue<>(order);
+        var best = new HashMap<Mark, Path>();
+        var root = new Path(current, null, dist(p, current.position), 0);
+        best.put(current, root);
+        queue.add(root);
+        while (!queue.isEmpty()) {
+            var path = queue.remove();
+            if (path != best.get(path.at)) continue;
+            var from = path.at.position;
+            for (var edge : path.at.links.entrySet()) {
+                var to = edge.getKey();
+                double length = dist(from, to.position);
+                var next = new Path(to, path, path.distance + length,
+                        path.unflown + (edge.getValue() == Link.FLOWN ? 0 : length));
+                var old = best.get(to);
+                if (old != null && order.compare(old, next) <= 0) continue;
+                // A junction outside the current view is still a candidate.
+                // Recheck as soon as either end loads, and always before use.
+                if (edge.getValue() == Link.JOIN
+                        && (shape(map, from) != Terrain.Shape.UNKNOWN || shape(map, to.position) != Terrain.Shape.UNKNOWN)
+                        && !clear(map, from, to.position)) continue;
+                best.put(to, next);
+                queue.add(next);
             }
-            if (exit == null) continue;
-            fork = i;
-            nextMark = trail.size() - 1;
-            mark.exits.remove(exit);
-            returns++;
-            retired.add(exit);
-            deadline = frame.tick() + (int) ceil(2 * travel) + 60;
-            outbound = false;
-            return true;
         }
-        return false;
+        return best;
+    }
+
+    boolean begin(Terrain map, Replay.Frame frame, Vec goal, int rockets, int ticks, boolean early) {
+        if (active() || returns >= MAX_RETURNS || rockets < 3 || ticks < 120 || current == null) return false;
+        var p = frame.position();
+        if (marks.stream().noneMatch(mark -> !mark.exits.isEmpty()) || !obstructed(map, p, goal, early))
+            return false;
+        var paths = paths(map, p);
+        Path best = null;
+        double score = Double.POSITIVE_INFINITY, travel = 0;
+        for (var mark : marks.reversed()) {
+            var path = paths.get(mark);
+            if (mark.exits.isEmpty() || path == null) continue;
+            // A loop can bring us back inside an old fork. Do not launch
+            // another return leg from a point already in the same room.
+            boolean here = current.links.get(mark) == Link.JOIN && sameOpening(p, mark.position)
+                    && clear(map, p, mark.position);
+            if (path.distance < LEG && !here) continue;
+            mark.exits.removeIf(this::retired);
+            // Rank the whole detour, keeping a separate reserve for the
+            // approach. Only a second exit from the chosen fork is a backup.
+            Vec primary = null, backup = null;
+            double estimate = Double.POSITIVE_INFINITY, longest = 0;
+            for (var candidate : mark.exits) {
+                double cost = path.distance + dist(mark.position, candidate);
+                double total = cost + dist(candidate, goal);
+                if (cost > (rockets - 1) * 72.0 || total + 80 > ticks) continue;
+                var shape = shape(map, candidate);
+                if (shape != Terrain.Shape.AIR && shape != Terrain.Shape.UNKNOWN) continue;
+                if (total < estimate) {
+                    backup = primary;
+                    primary = candidate;
+                    estimate = total;
+                } else backup = candidate;
+                longest = max(longest, cost);
+            }
+            double value = estimate + path.unflown * .1;
+            if (value < score) {
+                alternate = backup;
+                travel = longest;
+                score = value;
+                best = path;
+                exit = primary;
+                outbound = here;
+            }
+        }
+        if (best == null) return false;
+        fork = best.at;
+        route.clear();
+        for (var path = best; path != null; path = path.previous) route.add(path.at);
+        nextMark = route.size() - 1;
+        fork.exits.remove(exit);
+        returns++;
+        retired.add(exit);
+        deadline = frame.tick() + (int) ceil(2 * travel) + 60;
+        return true;
     }
 
     boolean expired(int tick) {
@@ -184,29 +288,42 @@ final class Exploration {
 
     void cancel() {
         exit = null;
+        route.clear();
     }
 
     boolean extendReturn(Corridor leg, Vec p) {
-        return !outbound && nextMark > fork && leg.nearFrontier(p, 18);
+        return !outbound && nextMark > 0 && leg.nearFrontier(p, 18);
     }
 
     // Only the real aircraft can retire the return trail or cross an exit.
     boolean advance(Corridor leg, Vec p) {
+        return advance(null, leg, p);
+    }
+
+    boolean advance(Terrain map, Corridor leg, Vec p) {
         if (!active() || !leg.waypoint()) return false;
-        if (!outbound && nextMark == fork && leg.nearFrontier(p, SPACING)) {
-            for (int i = fork + 1; i < trail.size(); i++) {
-                var discarded = trail.get(i).position;
-                retired.add(discarded);
-                learned.removeIf(passage -> sameOpening(discarded, passage.to()));
+        if (!leg.nearFrontier(p, SPACING) || !sameOpening(p, leg.endpoint())
+                || map != null && !clear(map, p, leg.endpoint())) return false;
+        if (!outbound) {
+            var reached = route.get(nextMark);
+            if (!reached.position.equals(leg.endpoint())) return false;
+            current.flewTo(reached);
+            current = reached;
+            if (nextMark > 0) return false;
+            // A different untried branch may still need these older visits.
+            for (int i = 1; i < route.size(); i++) {
+                var passed = route.get(i).position;
+                retired.add(passed);
+                learned.removeIf(passage -> sameOpening(passed, passage.to()));
             }
-            trail.subList(fork + 1, trail.size()).clear();
             outbound = true;
             return true;
         }
-        if (outbound && leg.nearFrontier(p, SPACING) && sameOpening(p, exit)) {
-            learned.add(new Cruise.Passage(trail.get(fork).position, p));
+        if (leg.endpoint().equals(exit)) {
+            learned.add(new Cruise.Passage(fork.position, p));
             exit = null;
-            observe(p);
+            route.clear();
+            observe(map, p);
             return true;
         }
         return false;
@@ -216,20 +333,28 @@ final class Exploration {
     // switch at the fork, sharing the same return deadline and trial budget.
     Corridor nextAlternative(Terrain map, Vec p) {
         if (!active() || !outbound || alternate == null || retired(alternate)
-                || dist(p, trail.get(fork).position) >= SPACING) return null;
+                || dist(p, fork.position) >= SPACING) return null;
         exit = alternate;
         alternate = null;
-        trail.get(fork).exits.remove(exit);
+        fork.exits.remove(exit);
         retired.add(exit);
         return Corridor.waypoint(map, p, exit);
     }
 
     Corridor next(Terrain map, Vec p) {
         if (outbound) return Corridor.waypoint(map, p, exit);
-        while (nextMark > fork && dist(p, trail.get(nextMark).position) < SPACING) nextMark--;
         int i = nextMark;
-        while (i > fork && dist(p, trail.get(i - 1).position) <= LEG) i--;
-        nextMark = i;
-        return Corridor.waypoint(map, p, trail.get(i).position);
+        double distance = dist(p, route.get(i).position);
+        while (i > 0) {
+            var from = route.get(i);
+            var to = route.get(i - 1);
+            distance += dist(from.position, to.position);
+            if (distance > LEG && dist(p, from.position) >= SPACING) break;
+            if (from.links.get(to) == Link.JOIN && !clear(map, from.position, to.position)) return null;
+            i--;
+        }
+        var leg = Corridor.waypoint(map, p, route.get(i).position);
+        if (leg != null) nextMark = i;
+        return leg;
     }
 }
