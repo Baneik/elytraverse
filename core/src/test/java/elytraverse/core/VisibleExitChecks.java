@@ -11,20 +11,22 @@ final class VisibleExitChecks {
     private static final Block WALL = new Block(Shape.SOLID, "");
     private static final Block PAD = new Block(Shape.SOLID, "pad");
     private static final Box MAP = new Box(new Cell(-128, 0, -128), new Cell(380, 256, 380));
+    // This rise requires a rolling handoff under all three physics models.
+    private static final int UPPER = 116;
 
     private static Scenario task(int rockets) {
         var start = new Start(Mode.GROUND, new Vec(.5, 64, .5), Vec.ZERO, new Physics.Look(0, 0));
         return new Scenario(MAP, start, new Gear(432, rockets, 0),
-                new Target("pad", new Vec(146.5, 120, 87.5), .6, 0),
+                new Target("pad", new Vec(146.5, UPPER, 87.5), .6, 0),
                 new Limits(1200, rockets, .35, .2), 2, List.of(), Map.of(), Set.of(), Map.of(), Set.of());
     }
 
     private static Block read(Cell c) {
         int x = c.x(), y = c.y(), z = c.z();
-        if (y == 119 && abs(x - 146) <= 1 && abs(z - 87) <= 1) return PAD;
+        if (y == UPPER - 1 && abs(x - 146) <= 1 && abs(z - 87) <= 1) return PAD;
         if (x < -20 || x > 166 || abs(z - x * 87 / 146) >= 45) return WALL;
-        boolean open = x < 67 ? y >= 64 && y < 71 : x >= 83 ? y >= 120 && y < 127
-                : y >= 64 && y < 127 && abs(z - 39) <= 6;
+        boolean open = x < 67 ? y >= 64 && y < 71 : x >= 83 ? y >= UPPER && y < UPPER + 7
+                : y >= 64 && y < UPPER + 7 && abs(z - 39) <= 6;
         return open ? Block.AIR : WALL;
     }
 
