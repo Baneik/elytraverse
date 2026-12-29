@@ -122,6 +122,12 @@ public final class DedicatedChecks implements ClientModInitializer {
         if (!Elytraverse.available(mc) || !sample.equals(Places.get(mc).seed()))
             throw new AssertionError("Saved seed unavailable after opt-in");
         press(screen, tr("strategy.logout", tr("common.off")));
+        screen.onClose();
+        if (!ServerSeed.forServer(address).save(0L)) throw new AssertionError("Cannot update seed fixture");
+        screen = new NavigationScreen(null, NavigationScreen.Page.STRATEGY);
+        Game.open(mc, screen);
+        if (!"0".equals(seedField(screen).getValue()) || !Long.valueOf(0).equals(Places.get(mc).seed()))
+            throw new AssertionError("Displayed seed disagrees with navigation");
         seedField(screen).setValue("");
         press(screen, tr("menu.display"));
         var cleared = ServerSeed.forServer(address);

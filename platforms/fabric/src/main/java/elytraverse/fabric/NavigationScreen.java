@@ -196,6 +196,7 @@ final class NavigationScreen extends GameScreen {
         if (seedConnection != minecraft.getConnection()) {
             seedConnection = minecraft.getConnection();
             seedStore = ServerSeed.forServer(minecraft.getCurrentServer().ip);
+            Places.syncSeed(minecraft, seedStore.value());
             seedText = Objects.toString(seedStore.value(), "");
             seedEdited = false;
         }
@@ -214,7 +215,7 @@ final class NavigationScreen extends GameScreen {
     // to a different connection when Minecraft replaces the current screen.
     private boolean saveSeed() {
         seedEdited = false;
-        if (seedStore == null || seedStore.readOnly() || !Elytraverse.remote(minecraft)
+        if (seedBox == null || seedStore.readOnly() || !Elytraverse.remote(minecraft)
                 || seedConnection != minecraft.getConnection()) return true;
         Long next;
         try {
@@ -225,10 +226,16 @@ final class NavigationScreen extends GameScreen {
         }
         if (Objects.equals(next, seedStore.value())) return true;
         if (!seedStore.save(next)) {
-            notice = tr("strategy.seed_failed");
+            if (seedStore.readOnly()) {
+                seedBox.setValue(Objects.toString(seedStore.value(), ""));
+                seedEdited = false;
+                seedBox.active = false;
+                Places.syncSeed(minecraft, seedStore.value());
+                notice = tr("strategy.seed_read_only");
+            } else notice = tr("strategy.seed_failed");
             return false;
         }
-        Places.seedChanged(minecraft);
+        Places.syncSeed(minecraft, next);
         notice = tr(next == null ? "strategy.seed_cleared" : "strategy.seed_saved");
         return true;
     }
@@ -741,7 +748,9 @@ final class NavigationScreen extends GameScreen {
         } else if (page == Page.KEYS) {
             for (var key : FlightKeys.values()) line(g, tr(key.titleKey), 0, bindingRow(key) + 6);
         } else if (page == Page.PLACES || choosing()) renderPlaces(g);
-        String hint = INSTANCE.readOnly && notice.isEmpty() ? tr("menu.read_only") : notice;
+        String hint = notice;
+        if (hint.isEmpty() && seedBox != null && seedStore.readOnly()) hint = tr("strategy.seed_read_only");
+        if (hint.isEmpty() && INSTANCE.readOnly) hint = tr("menu.read_only");
         g.text(
                 font,
                 fit(font, hint, choosing() ? 240 : 194),

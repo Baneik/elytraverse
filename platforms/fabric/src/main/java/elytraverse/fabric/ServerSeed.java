@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /** One optional JSON integer per server, shared by all its dimensions. */
@@ -56,9 +57,16 @@ final class ServerSeed {
     boolean save(Long next) {
         if (readOnly) return false;
         try {
-            // An external edit may have damaged the file while the menu was open.
-            read();
+            // Another editor may have replaced or cleared the seed while this menu was open.
+            Long latest = read();
+            if (!Objects.equals(latest, value)) {
+                value = latest;
+                if (Objects.equals(latest, next)) return true;
+                readOnly = true;
+                return false;
+            }
         } catch (IOException | RuntimeException error) {
+            value = null;
             readOnly = true;
             return false;
         }

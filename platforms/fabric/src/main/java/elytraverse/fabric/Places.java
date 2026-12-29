@@ -76,12 +76,13 @@ final class Places {
         return seed;
     }
 
-    static void seedChanged(Minecraft mc) {
+    static void syncSeed(Minecraft mc, Long seed) {
         // The editor remains usable after server flight has been switched off.
-        if (current == null || current.world != mc.level || !Elytraverse.remote(mc)) return;
+        if (current == null || current.world != mc.level || !Elytraverse.remote(mc)
+                || Objects.equals(current.seed, seed)) return;
         current.prediction.clear();
         current.routes.clear();
-        current.seed = ServerSeed.forServer(mc.getCurrentServer().ip).value();
+        current.seed = seed;
     }
 
     static void reset() {

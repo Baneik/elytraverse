@@ -289,8 +289,12 @@ final class NavigationChecks {
                     if (!store.save(n) || !Long.valueOf(n).equals(ServerSeed.forServer(address).value()))
                         throw new AssertionError("server seed round trip");
                 }
+                var stale = ServerSeed.forServer(address);
                 if (!store.save(null) || ServerSeed.forServer(address).value() != null)
                     throw new AssertionError("seed clear");
+                if (stale.save(1L) || !stale.readOnly() || stale.value() != null
+                        || ServerSeed.forServer(address).value() != null)
+                    throw new AssertionError("stale editor restored an externally cleared seed");
                 for (String invalid : List.of("", "1.0", "2e4", "9223372036854775808", "[]", "4".repeat(129))) {
                     Files.writeString(path, invalid);
                     var damaged = ServerSeed.forServer(address);
