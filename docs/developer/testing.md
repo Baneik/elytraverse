@@ -60,7 +60,7 @@ python tools/analysis/client_smoke.py --mc 26.2 Recovery
 
 用 `-PflightTest -PflightEnclosure` 在临时世界测试主世界和地狱的 160 格封顶通道。包括净高 24 格的直廊、只留底部 8 格的隔墙、连续三道交错侧门和净高 6 格的直廊。最后一项主手拿三级、主背包放一级，核对实际消耗和手持物。每条航线都复核到原目标站稳。
 
-用 `-PflightTest -PflightCaverns -PflightSeed=95402 -PflightCount=6` 在自然生成的地狱抽取起终点并导航。可用 `-PflightSight=5` 缩小飞行视距，或加 `-PflightDistance=352` 在另一片区域抽取落点。世界和快照只保存在测试目录。构建成功只说明测试完成，到达、备降、拒飞及空中交还需分开统计。
+用 `-PflightTest -PflightCaverns -PflightSeed=95402 -PflightCount=6` 在自然生成的地狱抽取起终点并导航。可用 `-PflightSight=5` 缩小飞行视距，或加 `-PflightDistance=352` 在另一片区域抽取落点。加 `-PflightOverworldCaves` 可切换到主世界地下，采样区间 Y=-64 至 63。主世界快照 `caves-overworld-<种子>.gz` 的高度按 Y+64 存储，实飞和手填坐标使用真实高度。加 `-PflightPredict` 可在水平距离至少 96 格的地面试飞前验证种子预估、取消和重新请求，记录 `CAVERN PREDICT`。世界和快照只保存在测试目录。构建成功只说明测试完成，到达、备降、拒飞及空中交还需分开统计。
 
 用 `-PflightTest -PflightEquipment` 验证满背包自动穿戴与取消倒计时、空胸甲槽、飞行中挪动胸甲和烟花、重复胸甲、空槽被占用、其他模组先换装和空中接管。打开背包且光标未持物时，分别验证主手、副手和背包取用烟花。检查客户端与服务端物品。
 

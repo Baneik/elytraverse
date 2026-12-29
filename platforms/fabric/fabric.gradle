@@ -5,6 +5,7 @@ def loader = project.loaderVersion
 
 sourceSets.main {
     java.srcDir '../src/main/java'
+    if (remap || mc == '26.2') java.srcDir '../src/noise/java'
     java.srcDir remap ? '../src/legacy/java' : '../src/modern/java'
     if (!remap) java.srcDir mc.startsWith('26.4') ? '../src/extract/java' : '../src/delta/java'
     if (mc != '1.21.1') java.srcDir '../src/events/java'
@@ -188,6 +189,8 @@ if (flightTest) {
         if (project.hasProperty('flightSurfaces')) vmArg '-Delytraverse.surfaces=true'
         if (project.hasProperty('flightCaverns')) {
             vmArg '-Delytraverse.caverns=true'
+            if (project.hasProperty('flightOverworldCaves')) vmArg '-Delytraverse.overworldCaves=true'
+            if (project.hasProperty('flightPredict')) vmArg '-Delytraverse.predict=true'
             if (project.hasProperty('flightGlide')) {
                 if (!project.hasProperty('flightFeet')) throw new GradleException('flightGlide requires flightFeet')
                 vmArg '-Delytraverse.glide=true'

@@ -98,7 +98,28 @@ final class ExplorationChecks {
         require(changed.status().equals("SUCCESS"), "ignore a stale passage");
     }
 
+    private static void prediction() {
+        var fork = new Fork(420, 260, 56, false);
+        var task = fork.task(8);
+        var start = task.start().position();
+        var goal = task.target().center();
+        var columns = new HashSet<Column>();
+        var hints = SeedRoute.predict(start, goal, 0, 127, (x, z) -> {
+            require(columns.add(new Column(x, z)) && columns.size() <= 2048, "bounded column memoization");
+            return y -> fork.block(new Cell(x, y, z)) == Block.AIR;
+        });
+        require(hints.size() == 1 && hints.getFirst().to().x() > 32, "look beyond the dead end " + hints);
+        var result = EnclosureStudy.run(task, fork::block, 1, 1, 0, 96, null, 0, 1, 420, hints, null);
+        require(result.status().equals("SUCCESS") && result.rockets() < 7, "predicted opening " + result);
+        var changed = new Fork(420, 420, 0, false);
+        result = EnclosureStudy.run(task, changed::block, 1, 1, 0, 96, null, 0, 1, 420, hints, null);
+        require(result.status().equals("SUCCESS"), "prediction cannot replace observed cells");
+        require(SeedRoute.predict(start, goal, 0, 127, (x, z) -> y -> false).isEmpty(), "no predicted air");
+    }
+
     static void check() {
+        SeedRouteChecks.check();
+        prediction();
         guards();
         repeat();
         new Fork(180, 45, 48, false).check(8);

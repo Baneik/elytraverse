@@ -340,6 +340,15 @@ final class Corridor {
         return search.find(start, toward, false, ground && !narrow ? 1 : 0);
     }
 
+    // Coarse predictions may suggest a bearing, never a landing or a
+    // flight plan. The live controller has to rebuild the entire prefix.
+    static Vec predictedExit(Terrain map, Vec start, Vec toward, boolean partial) {
+        var search = new Search(map, partial ? End.FRONTIER : End.WAYPOINT);
+        search.lateral = partial;
+        var route = search.find(start, toward, false, 0, 8);
+        return route == null ? null : route.ahead(start, false, 84);
+    }
+
     // Keep enough room to correct the exit if the newly loaded terrain
     // does not continue straight ahead.
     boolean openExit(Terrain map) {

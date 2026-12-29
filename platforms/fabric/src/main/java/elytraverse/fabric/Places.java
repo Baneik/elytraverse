@@ -17,6 +17,7 @@ import java.util.*;
 final class Places {
     private final ClientLevel world;
     final RouteCache routes = new RouteCache();
+    final SeedPrediction prediction = new SeedPrediction();
     final Path file;
     private List<Place> saved = List.of();
     private boolean broken;
@@ -48,11 +49,15 @@ final class Places {
 
     static Places get(Minecraft mc) {
         if (!Elytraverse.available(mc)) return null;
-        if (current == null || !current.valid(mc)) current = new Places(mc.level, fileFor(mc));
+        if (current == null || !current.valid(mc)) {
+            reset();
+            current = new Places(mc.level, fileFor(mc));
+        }
         return current;
     }
 
     static void reset() {
+        if (current != null) current.prediction.clear();
         current = null;
     }
 

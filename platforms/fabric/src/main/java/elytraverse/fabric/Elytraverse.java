@@ -7,6 +7,7 @@ import elytraverse.core.Vec;
 import static elytraverse.fabric.Messages.tr;
 import static com.mojang.brigadier.arguments.DoubleArgumentType.*;
 import static com.mojang.brigadier.arguments.IntegerArgumentType.*;
+import static com.mojang.brigadier.arguments.LongArgumentType.*;
 
 import com.mojang.brigadier.arguments.ArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
@@ -189,9 +190,12 @@ public final class Elytraverse implements ClientModInitializer {
 
     private static int plan(
             CommandContext<FabricClientCommandSource> c, int n, double radius, boolean exact) {
-        var p = new Vec(getInteger(c, "x") + .5, getInteger(c, "y"), getInteger(c, "z") + .5);
-        begin(c.getSource().getClient(), new Scenario.Target("pad", p, radius, 0, 1), n, exact);
+        begin(c.getSource().getClient(), new Scenario.Target("pad", destination(c), radius, 0, 1), n, exact);
         return 1;
+    }
+
+    private static Vec destination(CommandContext<FabricClientCommandSource> c) {
+        return new Vec(getInteger(c, "x") + .5, getInteger(c, "y"), getInteger(c, "z") + .5);
     }
 
     static int aim(Minecraft mc, int n) {
@@ -273,6 +277,13 @@ public final class Elytraverse implements ClientModInitializer {
                                                                 argument("y", integer(-2048, 2048))
                                                                         .then(coords))));
                     }
+                    var predict = argument("seed", longArg()).executes(c -> SeedPrediction.request(
+                            c.getSource().getClient(), destination(c), getLong(c, "seed")));
+                    root.then(literal("predict")
+                            .then(literal("clear").executes(c -> SeedPrediction.reset(c.getSource().getClient())))
+                            .then(argument("x", integer(-29999999, 29999999))
+                                    .then(argument("y", integer(-2048, 2048))
+                                            .then(argument("z", integer(-29999999, 29999999)).then(predict)))));
                     var command = dispatcher.register(
                             root.then(literal("log").executes(c -> {
                                         var latest = Journal.latest;
@@ -373,6 +384,8 @@ public final class Elytraverse implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(
                 mc -> {
                     stop("SHUTDOWN");
+                    Places.reset();
+                    SeedPrediction.shutdown();
                     WORKER.shutdownNow();
                     Journal.shutdown();
                 });

@@ -20,6 +20,8 @@
 | `UNKNOWN`、`TARGET_UNKNOWN` | 航段或目标观测不完整。未知不等于有障碍 |
 | `TARGET_SUPPORT`、`TARGET_CLEARANCE` | 目标脚底下方缺少可接受的支撑，或站立空间不符合要求。检查坐标、高度与方块类型 |
 | `ROUTE_SEARCH`、`ROUTE_BUDGET` | 已在飞行中，候选航段均未通过或本轮计算预算用尽 |
+| `EXPLORATION_BLOCKED` | 当前所需的折返或改道航段未通过复核，准备接管 |
+| `EXPLORATION_RESERVE` | 探索时限已到或烟花只剩最后的保留额度，停止试探 |
 | `ROUTE_RESERVE` | 预计滑翔前方无法接续，尝试提前备降。记录在 `diversion.trigger` 中 |
 | `ROCKET_RESERVE` | 最后一次点火后预计仍会受阻，已保留这次额度。检查备降结果或准备手动操纵 |
 | `APPROACH_*`、`SLIDE` | 已选降落段未通过复核或接地速度仍高于允许值 |
@@ -95,7 +97,7 @@ python tools/analysis/motion.py "<游戏目录>/logs/elytraverse" > motion.csv
 
 滚动决策的 `exploration` 在折返时为 `RETURN`，从岔口转向备选出口时为 `BRANCH`，其他时候为空。试飞未通过时可能出现 `EXPLORATION_BLOCKED`，时间或烟花余量不足时可能出现 `EXPLORATION_RESERVE`。
 
-若出发时有同一航程的成功岔路记录，详细诊断的预检和滚动脚本会用 `# passage` 保存输入顺序。每行依次是岔口和出口的 X、Y、Z，共六个数。复核不依赖当前的路线缓存。
+若出发时有同一航程的成功岔路记录或种子预估提示，详细诊断的预检和滚动脚本会用 `# passage` 保存输入顺序。每行依次是岔口和出口的 X、Y、Z，共六个数。复核无需本地路线缓存或世界种子。
 
 下例使用 26.2。请按摘要中的 `minecraft` 和 `mod` 选择与记录匹配的 JAR，以免角度取整或低速制动差异影响回放。
 

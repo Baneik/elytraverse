@@ -164,8 +164,12 @@ final class Session {
     private Preflight probe(Survey view, int ticks, String order) {
         var input = view.freeze(ticks);
         var places = Places.get(mc);
-        return Preflight.plan(view, input, order, view.cycleFloor,
-                places == null ? List.of() : places.routes.lookup(input));
+        List<Cruise.Passage> hints = List.of();
+        if (places != null) {
+            hints = places.routes.lookup(input);
+            if (hints.isEmpty()) hints = places.prediction.lookup(RouteCache.trip(input));
+        }
+        return Preflight.plan(view, input, order, view.cycleFloor, hints);
     }
 
     // Only re-run a failed ground probe if a chunk it actually read has arrived.
