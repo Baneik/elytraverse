@@ -54,8 +54,12 @@ final class StalledExplorationChecks {
         var unseen = new Terrain(TASK.known(), c -> Block.UNKNOWN);
         if (memory.breakLoop(unseen, f, goal, 6, 500) || memory.stalled(f, goal))
             throw new AssertionError("unloaded obstruction or duplicate probe");
-        if (!memory.stalled(glide(130, 2, p), goal)
-                || memory.stalled(glide(150, 2, new Vec(.5, 90, 18)), goal))
+        var coast = glide(124, 2, new Vec(.5, 90, 12.5));
+        if (!memory.stalled(coast, goal) || memory.breakLoop(map, coast, goal, 6, 500)
+                || memory.stalled(glide(140, 2, coast.position()), goal)
+                || !memory.stalled(glide(148, 2, coast.position()), goal))
+            throw new AssertionError("defer one probe while the glide recovers");
+        if (memory.stalled(glide(150, 2, new Vec(.5, 90, 18)), goal))
             throw new AssertionError("progress reset");
     }
 

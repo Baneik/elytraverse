@@ -42,6 +42,7 @@ final class Exploration {
     private Vec exit, alternate;
     private boolean outbound;
     private Vec checkpoint;
+    private double probeDistance;
     private int checkpointTick, checkpointRockets, nextProbe;
 
     boolean active() {
@@ -181,6 +182,7 @@ final class Exploration {
             checkpoint = p;
             checkpointTick = frame.tick();
             checkpointRockets = frame.requested();
+            probeDistance = 0;
         }
         return frame.tick() >= nextProbe && frame.tick() - checkpointTick >= 72
                 && frame.requested() - checkpointRockets >= 2;
@@ -192,6 +194,11 @@ final class Exploration {
     boolean breakLoop(Terrain map, Replay.Frame frame, Vec goal, int rockets, int ticks) {
         if (active() || returns >= MAX_RETURNS || rockets < 3 || ticks < 120 || current == null) return false;
         nextProbe = frame.tick() + 24;
+        // A coast can recover between probes before reaching the next checkpoint.
+        // Defer one retry while it closes at least half the spacing to the goal.
+        double previous = probeDistance;
+        probeDistance = dist(frame.position(), goal);
+        if (previous - probeDistance >= SPACING / 2) return false;
         if (begin(map, frame, goal, rockets, ticks, false)) return true;
         var p = frame.position();
         var delta = goal.add(p.scale(-1));

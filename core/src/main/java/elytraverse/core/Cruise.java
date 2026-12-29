@@ -1126,10 +1126,12 @@ public final class Cruise {
         // earlier tick. Reserve the full branch cost before each extra try.
         if (frame.boostLeft() > 1) {
             int pivot = frame.tick() + min(CLEARANCE_TICKS, (frame.boostLeft() + 1) / 2);
-            for (int side : new int[] {1, -1}) {
+            // Try both forward entries first. An outlet behind the glider
+            // may require braking diagonally before turning into it.
+            for (int turn : new int[] {1, -1, 3, -3}) {
                 if (steps + horizon * (BURN_SPREAD + 2) > SEARCH_LIMIT) break;
-                var entry = new Control(1, look(heading + side * PI / 4, 0), Set.of());
-                var exit = new Control(1, look(heading + side * PI / 2, 0), Set.of());
+                var entry = new Control(1, look(heading + turn * PI / 4, 0), Set.of());
+                var exit = new Control(1, look(heading + copySign(PI / 2, turn), 0), Set.of());
                 var next = tryBridge(new Bridge(entry, pivot, exit), horizon);
                 if (next != null) return next;
             }
@@ -2356,6 +2358,14 @@ public final class Cruise {
                         && task.target().distance(frame.position()) <= APPROACH_RADIUS
                         && Guidance.energy(frame.position(), frame.velocity(), goal)
                                 > DESCENT_RESERVE;
+        // A slow entry over a shaft can need a lateral glide before the
+        // drop. A climb here can leave thrust bouncing across the shaft.
+        // Keep both powered exits if no glide clears the normal horizon.
+        if (changePower && rollingBurn() && finalVisible && !corridor.frontier()
+                && following(frame.position(), distance) && frame.velocity().horizontal() < BOOST_SPEED * .5) {
+            var offset = corridor.aim(frame.position(), frame.velocity()).add(frame.position().scale(-1));
+            if (offset.y() < -6 && offset.horizontal() < 3) glideFirst = true;
+        }
         int directions = DIRECTIONS + (glideFirst ? 2 : 0);
         var retries = new ArrayList<Integer>();
         int longest = 0;
