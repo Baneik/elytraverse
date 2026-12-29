@@ -96,26 +96,16 @@ public final class Diversion {
         return true;
     }
 
-    private static List<Site> sites(Scenario original, Start start, Terrain map) {
-        var p = start.position();
-        var brake = p.add(start.velocity().withY(0).scale(Cruise.BRAKING_TICKS));
-        int top = (int) floor(p.y()) - 1;
+    private static List<Site> ring(Terrain map, Vec brake, int bottom, int radius) {
+        int top = (int) floor(brake.y()) - 1;
         var sites = new ArrayList<Site>();
-        // Expand only across empty rings. Keep the number of columns per
-        // ring constant, including when most of the view is unavailable.
-        for (int radius = 8; radius <= 64 && sites.isEmpty(); radius *= 2) {
-            for (int i = -2; i <= 2; i++) {
-                for (int j = -2; j <= 2; j++) {
-                    if (radius > 8 && max(abs(i), abs(j)) != 2) continue;
-                    var site =
-                            column(
-                                    map,
-                                    (int) floor(brake.x()) + i * radius / 2,
-                                    top,
-                                    (int) floor(brake.z()) + j * radius / 2,
-                                    max(top - 1024, original.known().min().y()));
-                    if (site != null && site.center().y() < p.y()) sites.add(site);
-                }
+        // The inner grid covers 25 columns. Each wider perimeter adds 16 new ones.
+        for (int i = -2; i <= 2; i++) {
+            for (int j = -2; j <= 2; j++) {
+                if (radius > 8 && max(abs(i), abs(j)) != 2) continue;
+                var site = column(map, (int) floor(brake.x()) + i * radius / 2, top,
+                        (int) floor(brake.z()) + j * radius / 2, max(top - 1024, bottom));
+                if (site != null && site.center().y() < brake.y()) sites.add(site);
             }
         }
         sites.sort(
@@ -145,23 +135,30 @@ public final class Diversion {
                 || frame.tick() < holdUntil) return new Search("NOT_COASTING", 0, 0, 0, null);
         int ticks = remaining(original, frame, durability);
         if (ticks < original.glideTicks() + 22) return new Search("NO_RESERVE", 0, 0, 0, null);
-        var sites = preferred.isEmpty()
-                ? sites(original, actual, new Terrain(original.known(), read)) : preferred;
-        if (sites.isEmpty()) return new Search("NO_SITE", 0, 0, 0, null);
-        int work = 0, tried = 0;
-        for (var site : sites) {
-            tried++;
-            // Keep the entire 0.6-wide footprint on the chosen block, with margin.
-            var goal = new Target(PAD.surface(), site.center(), .16, 0);
-            var proof = verify(original, actual, goal, ticks, durability,
-                    c -> site.label(c, read.apply(c)), BUDGET - work);
-            work += proof.work;
-            if (work > BUDGET) return new Search("BUDGET", work, sites.size(), tried, null);
-            if (proof.path != null)
-                return new Search("VERIFIED", work, sites.size(), tried,
-                        new Route(site, proof.task, proof.path));
+        var map = new Terrain(original.known(), read);
+        var brake = actual.position().add(actual.velocity().withY(0).scale(Cruise.BRAKING_TICKS));
+        int work = 0, tried = 0, candidates = 0;
+        // A clear pad can still be unreachable. Share one proof budget across rings.
+        for (int radius = 8; radius <= 64; radius *= 2) {
+            var sites = preferred.isEmpty()
+                    ? ring(map, brake, original.known().min().y(), radius) : preferred;
+            candidates += sites.size();
+            for (var site : sites) {
+                tried++;
+                // Keep the entire 0.6-wide footprint on the chosen block, with margin.
+                var goal = new Target(PAD.surface(), site.center(), .16, 0);
+                var proof = verify(original, actual, goal, ticks, durability,
+                        c -> site.label(c, read.apply(c)), BUDGET - work);
+                work += proof.work;
+                if (proof.path != null)
+                    return new Search("VERIFIED", work, candidates, tried,
+                            new Route(site, proof.task, proof.path));
+                if (work >= BUDGET) return new Search("BUDGET", work, candidates, tried, null);
+            }
+            // An explicit list is restricted to replacements near the requested destination.
+            if (!preferred.isEmpty()) break;
         }
-        return new Search("NO_ROUTE", work, sites.size(), tried, null);
+        return new Search(candidates == 0 ? "NO_SITE" : "NO_ROUTE", work, candidates, tried, null);
     }
 
     public record Proof(Scenario task, int work, List<Control> path) {}

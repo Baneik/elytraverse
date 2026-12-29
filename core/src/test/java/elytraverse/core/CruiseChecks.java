@@ -635,6 +635,7 @@ final class CruiseChecks {
         clearance();
         diagnostics();
         diversion();
+        diversionRings();
         recovery();
         require(Cruise.mayLeaveOwner(new Vec(-.293, 1.456, -.692)), "observed self-hit");
         require(!Cruise.mayLeaveOwner(new Vec(-.276, 1.177, -.651)), "protected ascent");
@@ -1284,6 +1285,40 @@ final class CruiseChecks {
         require(
                 Diversion.find(glide, on, 0, start, 400, read).status().equals("NOT_COASTING"),
                 "thrust");
+    }
+
+    private static void diversionRings() {
+        var glide = Scenario.parseTask("""
+                flight 1
+                known -128 -64 -128 128 319 768
+                start GLIDE 0.5 98 0.5 0 -0.15 0.9 0 0
+                gear 400 12 0
+                target pad 0.5 98 640.5 0.6 0 1
+                limits 7940 12 0.35 0.2
+                """);
+        var start = glide.start();
+        var frame = new Replay(glide).initial();
+        // The high pad behind the glider is clear, but costs more height than we have.
+        var inner = new Diversion.Site(new Cell(8, 96, -4), 8);
+        var outer = new Diversion.Site(new Cell(0, 65, 20), 8);
+        var blocks = Map.of(inner.support(), WALL, outer.support(), WALL);
+        java.util.function.Function<Cell, Block> read = c -> blocks.getOrDefault(c, Block.AIR);
+        var miss = Diversion.find(glide, frame, 0, start, 400, read, List.of(inner));
+        var direct = Diversion.find(glide, frame, 0, start, 400, read, List.of(outer));
+        require(miss.status().equals("NO_ROUTE") && direct.route() != null, "explicit sites only");
+        var expanded = Diversion.find(glide, frame, 0, start, 400, read);
+        require(direct.route().equals(expanded.route()) && expanded.tried() == 2
+                        && expanded.candidates() == 2 && expanded.work() == miss.work() + direct.work(),
+                "expand after failed inner glide, retaining the verified path and cost");
+
+        // Four missed approaches across two rings exhaust the shared budget before ring three.
+        var pads = Set.of(inner.support(), new Cell(-8, 96, -4), new Cell(16, 96, -12),
+                new Cell(-16, 96, -12), new Cell(0, 65, 36));
+        var exhausted = Diversion.find(glide, frame, 0, start, 400,
+                c -> pads.contains(c) ? WALL : Block.AIR);
+        require(exhausted.status().equals("BUDGET") && exhausted.route() == null
+                        && exhausted.tried() == 4 && exhausted.candidates() == 4,
+                "do not reset the verification budget or scan another ring");
     }
 
     private static void recovery() {
