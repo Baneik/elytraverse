@@ -693,6 +693,7 @@ final class CruiseChecks {
         RecoveryLandingChecks.check();
         DiversionPriorityChecks.check();
         LayeredBrakeChecks.check();
+        CoveredBrakeChecks.check();
         ShaftGlideChecks.check();
         RollingShaftChecks.check();
         VisibleExitChecks.check();

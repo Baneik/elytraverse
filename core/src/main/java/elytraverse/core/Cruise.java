@@ -1532,22 +1532,35 @@ public final class Cruise {
     // so ease that turn without requiring horizontal progress during descent.
     private Candidate continueTurn(Candidate fresh, int limit, boolean preview) {
         if (trial || predicting || recovering || corridor == null || !arrival.isEmpty()
-                || exit != null || endurance != null || frame.boostLeft() >= HORIZON
-                || steps + HORIZON * (BURN_SPREAD + 2) > limit) return fresh;
+                || exit != null || endurance != null) return fresh;
         double distance = task.target().distance(frame.position());
         boolean cruise = distance > CRUISE_DISTANCE;
+        // A slow powered reversal can occur before the nominal horizon
+        // reaches the latest burnout. Recheck that tail and its first glide.
+        int horizon = !cruise && maze == null ? max(HORIZON, frame.boostLeft() + CLEARANCE_TICKS) : HORIZON;
+        if (steps + horizon * (BURN_SPREAD + 2) > limit) return fresh;
         var aim = fresh.command.look();
         Control cmd;
         if (cruise) {
-            if (current.command == null || !canContinueDeparture()) return fresh;
+            if (frame.boostLeft() >= HORIZON || current.command == null || !canContinueDeparture()) return fresh;
             var sight = Physics.prepare(frame.look()).sight();
             if (Guidance.dot(sight, Physics.prepare(aim).sight()) > -.5
                     || Guidance.dot(sight, Physics.prepare(current.command.look()).sight()) < .5) return fresh;
             cmd = current.command;
         } else {
-            if (!seen || maze == null || !maze.last() || mazeFrontier || corridor.tracking != DIVE
-                    || frame.boostLeft() > BURN_SPREAD || distance > APPROACH_RADIUS / 2
-                    || frame.position().y() - task.target().center().y() <= 2 * HORIZON * LEVEL_SINK) return fresh;
+            if (!seen || distance > APPROACH_RADIUS / 2) return fresh;
+            if (maze != null) {
+                if (!maze.last() || mazeFrontier || corridor.tracking != DIVE || frame.boostLeft() > BURN_SPREAD
+                        || frame.position().y() - task.target().center().y() <= 2 * HORIZON * LEVEL_SINK) return fresh;
+            } else {
+                // In a covered approach, a slow powered brake can aim across the
+                // pad on successive impulses. Leave rolling arcs alone. A turn
+                // also needs enough glide height to return after burnout.
+                if (extending || turnRoom || !Double.isFinite(ceiling) || following(frame.position(), distance)
+                        || distance > 2 || frame.velocity().horizontal() > 1 || frame.boostLeft() < 3
+                        || frame.position().y() + VERTICAL_LEAD * frame.velocity().y()
+                                - task.target().center().y() <= 2 * HORIZON * LEVEL_SINK) return fresh;
+            }
             double previous = toRadians(-frame.look().yaw());
             double change = IEEEremainder(toRadians(-aim.yaw()) - previous, 2 * PI);
             // At full cruise speed the last impulse may need a braking
@@ -1567,7 +1580,7 @@ public final class Cruise {
         nominal = alternative = null;
         contactAhead = extended = false;
         proximity = Proximity.CLEAR;
-        if (check(current, HORIZON, 0, HORIZON, MANEUVER_PITCH, cmd, path)
+        if (check(current, horizon, 0, horizon, MANEUVER_PITCH, cmd, path)
                 && nominal.frame.impact() == null && proximity == Proximity.CLEAR && !contactAhead
                 && (!cruise || Double.isFinite(checkedProgress) && checkedProgress >= 0))
             return new Candidate(cmd, preview ? List.copyOf(path) : List.of(),
