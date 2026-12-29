@@ -1,5 +1,6 @@
 package elytraverse.fabric;
 
+import elytraverse.client.WallHint.Material;
 import elytraverse.core.Endurance;
 import elytraverse.core.Scenario;
 import elytraverse.core.Terrain;
@@ -198,6 +199,22 @@ final class Survey implements elytraverse.client.Preflight.View {
         var type = Heightmap.Types.MOTION_BLOCKING;
         if (chunk == null || !chunk.hasPrimedHeightmap(type)) return UNKNOWN_HEIGHT;
         return chunk.getHeight(type, c.x(), c.z()) + 1;
+    }
+
+    Material material(Cell c) {
+        if (!level.getWorldBorder().isWithinBounds(c.x(), c.z())
+                || c.y() < GameData.bottom(level) || c.y() > GameData.top(level)) return Material.OTHER;
+        var chunk = level.getChunkSource().getChunk(c.x() >> 4, c.z() >> 4, ChunkStatus.FULL, false);
+        if (chunk == null) return Material.OTHER;
+        cursor.set(c.x(), c.y(), c.z());
+        var state = chunk.getBlockState(cursor);
+        if (!state.getFluidState().isEmpty()) return Material.OTHER;
+        if (state.isAir()) return Material.AIR;
+        if (state.is(Blocks.NETHERRACK) || state.is(Blocks.BASALT) || state.is(Blocks.BLACKSTONE)
+                || state.is(Blocks.STONE) || state.is(Blocks.DEEPSLATE) || state.is(Blocks.TUFF)
+                || state.is(Blocks.ANDESITE) || state.is(Blocks.GRANITE) || state.is(Blocks.DIORITE))
+            return Material.ROCK;
+        return Material.OTHER;
     }
 
     @Override

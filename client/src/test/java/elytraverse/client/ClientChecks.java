@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.IntBinaryOperator;
 
 public final class ClientChecks {
@@ -131,8 +132,35 @@ public final class ClientChecks {
         check(cache.lookup(trip(1, 64, 420)).isEmpty() && cache.lookup(task).equals(hints), "evict oldest");
     }
 
+    private static void wallHints() {
+        var feet = new Vec(.5, 64, .5);
+        var goal = new Vec(80.5, 64, .5);
+        Function<Cell, WallHint.Material> cave = c -> {
+            if (Math.abs(c.z()) > 3) return WallHint.Material.OTHER;
+            if (c.y() < 64 || c.x() >= 3 && c.x() <= (c.z() == 1 ? 4 : 6))
+                return WallHint.Material.ROCK;
+            return WallHint.Material.AIR;
+        };
+        var hint = WallHint.find(feet, goal, cave);
+        check(hint != null && hint.first().equals(new Cell(3, 64, 1))
+                && hint.last().equals(new Cell(4, 64, 1)) && hint.blocks() == 4, "prefer a thinner walking exit");
+        for (var dangerous : List.of(new Cell(3, 64, 0), new Cell(3, 66, 0),
+                new Cell(3, 65, 1), new Cell(7, 63, 0))) {
+            var rejected = WallHint.find(feet, goal, c -> {
+                if (c.equals(dangerous)) return WallHint.Material.OTHER;
+                if (c.z() != 0) return WallHint.Material.ROCK;
+                return cave.apply(c);
+            });
+            check(rejected == null, "unsafe or unknown tunnel " + dangerous);
+        }
+        check(WallHint.find(feet, goal, c -> c.z() == 0 ? cave.apply(c)
+                : c.y() == 63 ? WallHint.Material.ROCK : WallHint.Material.AIR) == null, "walk around pillar");
+        check(WallHint.find(feet.withY(64.5), goal, cave) == null, "fractional floor");
+    }
+
     public static void main(String... args) throws Exception {
         routeCache();
+        wallHints();
         FlightLogChecks.run();
         launchRecheck();
         nearbyGlide();

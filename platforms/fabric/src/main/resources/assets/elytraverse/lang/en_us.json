@@ -149,6 +149,7 @@
   "elytraverse.chat.destination": "Target feet (%s, %s, %s) · %s blocks horizontally",
   "elytraverse.chat.nearby": "Cannot stand at the destination. Diverting nearby · %s",
   "elytraverse.chat.divert": "Diverting · %s",
+  "elytraverse.chat.wall": "Thin wall · foot blocks [%s, %s, %s] to [%s, %s, %s]. About %s blocks for a two-high walkway. Check for lava and falling blocks first. The other side may not reach the goal.",
   "elytraverse.chat.record": "Recording manual flight · Stop with %s",
   "elytraverse.chat.scan": "Reading terrain. Stand still · %s to cancel",
   "elytraverse.chat.continue": "Continuing to %s",

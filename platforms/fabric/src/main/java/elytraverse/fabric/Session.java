@@ -1,6 +1,7 @@
 package elytraverse.fabric;
 
 import elytraverse.client.Place;
+import elytraverse.client.WallHint;
 import elytraverse.core.Cruise;
 import elytraverse.core.Diversion;
 import elytraverse.core.FlightPolicy;
@@ -50,6 +51,7 @@ final class Session {
     private FlightPolicy policy;
     private Cruise cruise;
     private Diversion.Route diversion;
+    private boolean blockedPassage;
     private boolean nearby;
     private int divertedAt, nextReserveCheck;
     private Map<Terrain.Cell, Terrain.Block> observed = new LinkedHashMap<>();
@@ -559,6 +561,8 @@ final class Session {
         log.observation(observed, tick + 1);
         if (route == null) return false;
         log.divert(task);
+        blockedPassage = reason.startsWith("CORRIDOR_") || reason.startsWith("EXPLORATION_")
+                || reason.equals("ROUTE_SEARCH") || reason.equals("ROUTE_BUDGET");
         divertedAt = tick;
         diversion = route;
         candidate = null;
@@ -1417,5 +1421,14 @@ final class Session {
         else if (flying() && !arrived && !cancelled) warning = "§c" + tr("chat.urgent") + "§r ";
         if (log.detailed && !cancelled && !arrived) result += detail + " (" + reason + ")";
         notifyPlayer(mc, warning + result, reason.equals("LOG_ERROR") ? null : log.directory);
+        if (survey != null && survey.live && player.onGround() && !player.isFallFlying()
+                && (reason.startsWith("PLAN_CORRIDOR_") || blockedPassage && reason.equals("DIVERTED") && stable >= 20)) {
+            var hint = WallHint.find(position(player), survey.target.center(), survey::material);
+            if (hint != null) {
+                var a = hint.first();
+                var b = hint.last();
+                notifyPlayer(mc, tr("chat.wall", a.x(), a.y(), a.z(), b.x(), b.y(), b.z(), hint.blocks()));
+            }
+        }
     }
 }
