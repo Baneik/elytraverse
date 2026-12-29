@@ -307,10 +307,13 @@ final class Corridor {
         return new Search(map, End.DETOUR).through(start, goal, bottom, top);
     }
 
+    enum Frontier { CENTER, NARROW, SIDE }
+
     // Seek an open point near the forward edge of the loaded region. No
     // height or support is inferred for the destination outside this view.
     static Corridor extend(Terrain map, Vec p, Vec goal, boolean ground,
-            boolean finalVisible, boolean narrow) {
+            boolean finalVisible, Frontier mode) {
+        boolean narrow = mode == Frontier.NARROW;
         var start = ground ? p.withY(p.y() + 2.5) : p;
         if (finalVisible) return new Search(map, End.LANDING).find(start, goal, false, 0);
         var delta = goal.add(p.scale(-1));
@@ -328,7 +331,9 @@ final class Corridor {
         var toward = p.add(delta.scale((range - 5) / distance)).add(new Vec(0, LOOK, 0));
         // Before leaving the ground for an unknown destination, favor a
         // wider passage. In flight retain narrow alternatives for recovery.
-        return new Search(map, End.FRONTIER).find(start, toward, false, ground && !narrow ? 1 : 0);
+        var search = new Search(map, End.FRONTIER);
+        search.lateral = mode == Frontier.SIDE;
+        return search.find(start, toward, false, ground && !narrow ? 1 : 0);
     }
 
     // A remembered position is only a search target. Rebuild each direction
@@ -351,6 +356,7 @@ final class Corridor {
         private final Terrain map;
         private final End end;
         private final boolean gentle;
+        private boolean lateral;
         private int remaining = 65_000;
 
         Search(Terrain map, End end) {
@@ -538,7 +544,8 @@ final class Corridor {
                         return shorten(node, p.withY(p.y() + (gentle ? 24 : 12)));
                     }
                 }
-                if (partial && gap.horizontal() < FRONTIER_WIDTH && Guidance.dot(gap, forward) < 13)
+                if (partial && (lateral ? gap.horizontal() < FRONTIER_WIDTH && Guidance.dot(gap, forward) < 13
+                                        : gap.horizontal() < 13))
                     return shorten(node.parent, p);
                 if (!ascent && !partial && length(gap) < 15 && line(p, b, 0)) {
                     var guide = shorten(node, b);
@@ -570,7 +577,7 @@ final class Corridor {
                             var delta = b.add(q.scale(-1));
                             // Charge mostly for the distance to the strip. A
                             // small radial cost still favors a centered exit.
-                            double estimate = partial
+                            double estimate = lateral
                                     ? hypot(max(0, Guidance.dot(delta, forward)), delta.y()) + .1 * delta.horizontal()
                                     : length(delta);
                             double key = cost + (ascent ? -3 * q.y() + .4 * delta.horizontal()

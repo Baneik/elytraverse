@@ -365,8 +365,8 @@ final class CruiseChecks {
             if (c.x() != 0 || c.y() < 64 || c.y() >= 88) return WALL;
             return Block.AIR;
         });
-        require(Corridor.extend(map, start, goal, true, false, false) == null, "wide search at a slit");
-        var leg = Corridor.extend(map, start, goal, true, false, true);
+        require(Corridor.extend(map, start, goal, true, false, Corridor.Frontier.CENTER) == null, "wide search at a slit");
+        var leg = Corridor.extend(map, start, goal, true, false, Corridor.Frontier.NARROW);
         require(leg != null, "narrow search at a slit");
         var close = leg.follow(Corridor.Tracking.CLOSE).copy();
         var p = start.withY(start.y() + 2.5);

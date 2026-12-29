@@ -29,7 +29,7 @@ public final class Cruise {
     private Exploration exploration;
     private List<Passage> hints = List.of();
     private int nextHint;
-    private boolean extending, ascending;
+    private boolean extending, ascending, lateral;
     private boolean layered, passageRetried;
     private int passageDeadline, lastAdvance;
     private double bestRemaining = Double.POSITIVE_INFINITY;
@@ -172,6 +172,7 @@ public final class Cruise {
         current = new Next(source.current.world.fork(view), frame, null);
         if (source.corridor != null) corridor = source.corridor.copy();
         extending = source.extending && !source.exploring();
+        lateral = source.lateral;
         nextExtension = source.nextExtension;
         lastExtension = source.lastExtension;
         nextApproach = source.nextApproach;
@@ -1161,7 +1162,7 @@ public final class Cruise {
         // A passage can first become visible in flight. Keep the real command
         // clock, launch height and remaining inventory for this trial.
         Cruise pilot;
-        if (layered || route != null && route.waypoint()) {
+        if (layered || route != null && (route.waypoint() || route.frontier() && frame.tick() > 0)) {
             pilot = new Cruise(this, view);
             if (layered) pilot.watchPassage(TRIAL_TICKS);
             else pilot.extending = false;
@@ -1695,14 +1696,23 @@ public final class Cruise {
         Corridor leg = null;
         if (!exploring()) {
             if (live && !finalVisible && remainingRockets(frame) >= 3) leg = suggested(ground);
-            if (leg == null) leg = Corridor.extend(map, p, goal, ground, finalVisible, false);
+            if (leg != null) lateral = true;
+            else leg = Corridor.extend(map, p, goal, ground, finalVisible,
+                    lateral ? Corridor.Frontier.SIDE : Corridor.Frontier.CENTER);
         }
         // Retry without the extra geometric margin only after testing the
         // physical flight beyond the point where rolling replanning starts.
         if (leg == null && ground && !finalVisible && steps < TRIAL_LIMIT) {
             var view = map.snapshot();
-            var narrow = Corridor.extend(view, p, goal, true, false, true);
+            var narrow = Corridor.extend(view, p, goal, true, false, Corridor.Frontier.NARROW);
             if (narrow != null && verifiedExit(view, narrow)) leg = narrow;
+        }
+        // Preserve a working centered launch, including narrow departures.
+        // Broader geometry can cut corners or miss another floor at speed.
+        if (leg == null && live && !finalVisible && !exploring() && !lateral && steps < TRIAL_LIMIT) {
+            var view = map.snapshot();
+            var side = Corridor.extend(view, p, goal, ground, false, Corridor.Frontier.SIDE);
+            if (side != null && verifiedExit(view, side)) leg = side;
         }
         if (live && leg != null && leg.frontier() && remainingRockets(frame) >= 3) {
             if (exploration == null) exploration = new Exploration();
@@ -1723,6 +1733,7 @@ public final class Cruise {
                 nextExtension = frame.tick();
                 return failed(steps >= TRIAL_LIMIT ? "CORRIDOR_BUDGET" : "EXPLORATION_BLOCKED", null);
             }
+            lateral = true;
         }
         if (leg != null) corridor = leg;
         else if (ground)
