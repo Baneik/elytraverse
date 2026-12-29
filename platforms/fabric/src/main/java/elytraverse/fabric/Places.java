@@ -1,6 +1,7 @@
 package elytraverse.fabric;
 
 import elytraverse.client.Place;
+import elytraverse.client.RouteCache;
 
 import static elytraverse.fabric.Messages.tr;
 
@@ -15,6 +16,7 @@ import java.util.*;
 
 final class Places {
     private final ClientLevel world;
+    final RouteCache routes = new RouteCache();
     final Path file;
     private List<Place> saved = List.of();
     private boolean broken;

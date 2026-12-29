@@ -76,8 +76,27 @@ final class ExplorationChecks {
                 "same column on a different floor");
     }
 
+    private static void repeat() {
+        require(CruiseAudit.passages("# passage 0.5 70 0.5 52 75 85\n").equals(
+                List.of(new Cruise.Passage(new Vec(.5, 70, .5), new Vec(52, 75, 85)))), "audit passage");
+        var fork = new Fork(420, 260, 56, false);
+        var task = fork.task(8);
+        var learned = new ArrayList<Cruise.Passage>();
+        var first = EnclosureStudy.run(task, fork::block, 1, 1, 0, 96, null, 0, 1, 420, List.of(), learned);
+        require(first.status().equals("SUCCESS") && learned.size() == 1, "record a successful detour");
+        for (int i = 0; i < 24; i++) {
+            var again = EnclosureStudy.run(task, fork::block, 1, i % 2 + 1, i / 2, 96, null, 0, 1, 420, learned, null);
+            require(again.status().equals("SUCCESS") && again.rockets() < first.rockets(),
+                    "reuse opening " + i + " " + again);
+        }
+        var straight = new Fork(420, 420, 0, false);
+        var changed = EnclosureStudy.run(task, straight::block, 1, 1, 0, 96, null, 0, 1, 420, learned, null);
+        require(changed.status().equals("SUCCESS"), "ignore a stale passage");
+    }
+
     static void check() {
         guards();
+        repeat();
         new Fork(180, 45, 48, false).check(8);
         new Fork(260, 110, -56, true).check(8);
         new Fork(420, 260, 56, false).check(8);

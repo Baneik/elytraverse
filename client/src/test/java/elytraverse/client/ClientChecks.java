@@ -5,6 +5,7 @@ import elytraverse.core.Terrain.*;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.function.IntBinaryOperator;
 
@@ -104,7 +105,34 @@ public final class ClientChecks {
                 "no nearby pad");
     }
 
+    private static Scenario trip(int x, int y, int goal) {
+        return Scenario.parseTask("""
+                flight 1
+                known -500 -64 -500 500 319 500
+                start GROUND %d %d 0 0 0 0 0 0
+                gear 430 8 0
+                target pad %d 64 0 0.6 0
+                limits 1500 8 0.35 0.2
+                """.formatted(x, y, goal));
+    }
+
+    private static void routeCache() {
+        var cache = new RouteCache();
+        var task = trip(0, 64, 420);
+        var hints = List.of(new Cruise.Passage(new Vec(0, 70, 0), new Vec(80, 71, 36)));
+        cache.remember(task, hints);
+        check(cache.lookup(task).equals(hints), "reuse completed trip");
+        check(cache.lookup(trip(420, 64, 0)).isEmpty(), "return flight is independent");
+        check(cache.lookup(trip(0, 96, 420)).isEmpty(), "same column, different floor");
+        check(new RouteCache().lookup(task).isEmpty(), "new level, empty route cache");
+        for (int i = 1; i < 128; i++) cache.remember(trip(i, 64, 420), hints);
+        check(cache.lookup(task).equals(hints), "recent trip");
+        cache.remember(trip(128, 64, 420), hints);
+        check(cache.lookup(trip(1, 64, 420)).isEmpty() && cache.lookup(task).equals(hints), "evict oldest");
+    }
+
     public static void main(String... args) throws Exception {
+        routeCache();
         FlightLogChecks.run();
         launchRecheck();
         nearbyGlide();

@@ -67,6 +67,12 @@ public final class EnclosureStudy {
 
     static Result run(Scenario task, java.util.function.Function<Cell, Block> blocks, int tier,
             int delay, int offset, int window, SplittableRandom timing, double dx, double dz, double distance) {
+        return run(task, blocks, tier, delay, offset, window, timing, dx, dz, distance, List.of(), null);
+    }
+
+    static Result run(Scenario task, java.util.function.Function<Cell, Block> blocks, int tier,
+            int delay, int offset, int window, SplittableRandom timing, double dx, double dz, double distance,
+            List<Cruise.Passage> hints, List<Cruise.Passage> learned) {
         var start = task.start();
         class View {
             Vec center = start.position();
@@ -81,6 +87,7 @@ public final class EnclosureStudy {
         }
         var view = new View();
         var pilot = new Cruise(task, new Terrain(task.known(), view::read), tier);
+        pilot.suggest(hints);
         var real = new Replay(task, new Terrain(task.known(), blocks));
         var f = real.initial();
         int peakReads = 0;
@@ -142,6 +149,7 @@ public final class EnclosureStudy {
             maxY = max(maxY, p.y());
             if (p.x() * dx + p.z() * dz > distance / 2 + 3.5) passed = true;
         }
+        if (learned != null) learned.addAll(pilot.learned());
         return new Result(status == null ? f.result().name() : status, f.tick(), f.requested(),
                 estimate, passed, work, peak, maxY, view.reads, peakReads, task.target().distance(f.position()),
                 turns45, turns90, enRoute45);

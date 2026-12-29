@@ -27,6 +27,8 @@ public final class Cruise {
     private Launch.Exit exit;
     private Corridor corridor;
     private Exploration exploration;
+    private List<Passage> hints = List.of();
+    private int nextHint;
     private boolean extending, ascending;
     private boolean layered, passageRetried;
     private int passageDeadline, lastAdvance;
@@ -242,6 +244,24 @@ public final class Cruise {
 
     public String explorationPhase() {
         return exploring() ? exploration.phase() : null;
+    }
+
+    /** A directional suggestion only. Never substitute it for a block observation. */
+    public record Passage(Vec from, Vec to) {}
+
+    public void suggest(List<Passage> passages) {
+        if (frame.tick() != 0 || passages.size() > Exploration.MAX_RETURNS)
+            throw new IllegalArgumentException("invalid departure hints");
+        hints = List.copyOf(passages);
+    }
+
+    public List<Passage> suggestions() {
+        return hints;
+    }
+
+    public List<Passage> learned() {
+        if (frame.result() != Replay.Result.SUCCESS) return List.of();
+        return exploration == null ? List.of() : exploration.learned();
     }
 
     private boolean startReturn(Vec goal, boolean early) {
@@ -1629,6 +1649,25 @@ public final class Cruise {
         return arrival.isEmpty() && task.target().distance(frame.position()) > APPROACH_RADIUS;
     }
 
+    private Corridor suggested(boolean ground) {
+        var p = frame.position();
+        for (int i = nextHint; i < hints.size(); i++) {
+            var hint = hints.get(i);
+            if (Guidance.dist(p, hint.from()) > 24) continue;
+            nextHint = i + 1;
+            double distance = hint.to().add(p.scale(-1)).horizontal();
+            if (distance < 48 || distance > 192) return null;
+            var view = map.snapshot();
+            var start = ground ? p.withY(p.y() + 2.5) : p;
+            var route = Corridor.waypoint(view, start, hint.to());
+            if (route == null || !verifiedExit(view, route)) return null;
+            // Resume normal rolling refresh and release at the end of this
+            // prefix, including when estimating the rest of a departure.
+            return route.asFrontier();
+        }
+        return null;
+    }
+
     private Decision extend(Vec goal, boolean finalVisible, boolean live, boolean ground) {
         var p = frame.position();
         boolean optional = false;
@@ -1653,7 +1692,11 @@ public final class Cruise {
         }
 
         nextExtension = frame.tick() + 12;
-        var leg = exploring() ? null : Corridor.extend(map, p, goal, ground, finalVisible, false);
+        Corridor leg = null;
+        if (!exploring()) {
+            if (live && !finalVisible && remainingRockets(frame) >= 3) leg = suggested(ground);
+            if (leg == null) leg = Corridor.extend(map, p, goal, ground, finalVisible, false);
+        }
         // Retry without the extra geometric margin only after testing the
         // physical flight beyond the point where rolling replanning starts.
         if (leg == null && ground && !finalVisible && steps < TRIAL_LIMIT) {

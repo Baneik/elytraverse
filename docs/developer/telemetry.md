@@ -95,6 +95,8 @@ python tools/analysis/motion.py "<游戏目录>/logs/elytraverse" > motion.csv
 
 滚动决策的 `exploration` 在折返时为 `RETURN`，从岔口转向备选出口时为 `BRANCH`，其他时候为空。试飞未通过时可能出现 `EXPLORATION_BLOCKED`，时间或烟花余量不足时可能出现 `EXPLORATION_RESERVE`。
 
+若出发时有同一航程的成功岔路记录，详细诊断的预检和滚动脚本会用 `# passage` 保存输入顺序。每行依次是岔口和出口的 X、Y、Z，共六个数。复核不依赖当前的路线缓存。
+
 下例使用 26.2。请按摘要中的 `minecraft` 和 `mod` 选择与记录匹配的 JAR，以免角度取整或低速制动差异影响回放。
 
 ```sh

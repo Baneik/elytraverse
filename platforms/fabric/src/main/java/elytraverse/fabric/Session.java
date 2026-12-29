@@ -132,7 +132,7 @@ final class Session {
     private void recordDeparture() {
         if (prepared != null)
             log.departure(prepared.task(), prepared.cells(), prepared.columns(), levels,
-                    diversion == null ? survey.cycleFloor : null);
+                    diversion == null ? survey.cycleFloor : null, prepared.pilot().suggestions());
     }
 
     private Cruise launch() {
@@ -159,7 +159,10 @@ final class Session {
     }
 
     private Preflight probe(Survey view, int ticks, String order) {
-        return Preflight.plan(view, view.freeze(ticks), order, view.cycleFloor);
+        var input = view.freeze(ticks);
+        var places = Places.get(mc);
+        return Preflight.plan(view, input, order, view.cycleFloor,
+                places == null ? List.of() : places.routes.lookup(input));
     }
 
     // Only re-run a failed ground probe if a chunk it actually read has arrived.
@@ -1154,6 +1157,10 @@ final class Session {
             if (outfit != null && inventoryFree(mc)) restoreEquipment();
         }
         if (frame.result() == Replay.Result.SUCCESS && stable >= 20) {
+            if (!diverting() && cruise != null && mc.level == world) {
+                var places = Places.get(mc);
+                if (places != null) places.routes.remember(task, cruise.learned());
+            }
             stop(diverting() ? "DIVERTED" : "SUCCESS");
             return;
         }

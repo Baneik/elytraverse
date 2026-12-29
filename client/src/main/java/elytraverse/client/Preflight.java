@@ -7,6 +7,7 @@ import elytraverse.core.Scenario.Target;
 import elytraverse.core.Terrain;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.IntBinaryOperator;
@@ -36,7 +37,7 @@ public record Preflight(
     // A new departure can change the fuel and time estimate even when the jump is still clear.
     // Preserve the support height already locked by the preview.
     public Preflight recheck(View view, String order, Integer floor) {
-        return matches(view) ? this : plan(view, task.withTarget(landing), order, floor);
+        return matches(view) ? this : plan(view, task.withTarget(landing), order, floor, pilot.suggestions());
     }
 
     // Before taking over a manual glide, prove a complete unpowered route to a nearby pad.
@@ -54,6 +55,11 @@ public record Preflight(
 
     // A rejected redirect must not touch the original map, controller or remaining budget.
     public static Preflight plan(View view, Scenario input, String order, Integer floor) {
+        return plan(view, input, order, floor, List.of());
+    }
+
+    public static Preflight plan(View view, Scenario input, String order, Integer floor,
+            List<Cruise.Passage> hints) {
         var cells = new LinkedHashMap<Terrain.Cell, Terrain.Block>();
         var columns = new LinkedHashMap<Terrain.Column, Integer>();
         long start = System.nanoTime();
@@ -64,6 +70,7 @@ public record Preflight(
                                 view.heights(columns)),
                         order,
                         floor);
+        pilot.suggest(hints);
         var d = pilot.decide(true);
         var estimate = d.command() == null ? null : pilot.estimate();
         return new Preflight(input, pilot, pilot.target(), d, estimate, cells, columns, System.nanoTime() - start);

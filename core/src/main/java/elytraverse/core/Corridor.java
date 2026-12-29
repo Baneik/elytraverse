@@ -81,6 +81,10 @@ final class Corridor {
         return end == End.FRONTIER;
     }
 
+    Corridor asFrontier() {
+        return new Corridor(path, End.FRONTIER);
+    }
+
     boolean waypoint() {
         return end == End.WAYPOINT;
     }

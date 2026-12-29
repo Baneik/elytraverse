@@ -281,12 +281,14 @@ final class Journal {
     private boolean diverted;
     private String rocketLevels = "";
     private Integer cycleFloor;
+    private List<Cruise.Passage> passages = List.of();
 
     void departure(Scenario task, Map<Cell, Block> view, Map<Column, Integer> columns,
-            String levels, Integer floor) {
+            String levels, Integer floor, List<Cruise.Passage> hints) {
         if (!tracing()) return;
         rocketLevels = levels;
         cycleFloor = floor;
+        passages = List.copyOf(hints);
         var initial = new LinkedHashMap<>(view);
         var heights = new LinkedHashMap<>(columns);
         submit(
@@ -584,6 +586,9 @@ final class Journal {
             b.append("# rocket-levels ").append(rocketLevels).append("\n");
         if (cycleFloor != null)
             b.append("# cycle-floor ").append(cycleFloor).append("\n");
+        if (t.limits().rockets() > 0)
+            for (var hint : passages)
+                b.append("# passage ").append(vec(hint.from())).append(' ').append(vec(hint.to())).append('\n');
         for (var e : t.edits().get(0)) appendEdit(b, 0, e);
         var s = t.start();
         var g = t.gear();

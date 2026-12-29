@@ -23,6 +23,24 @@ public final class CruiseAudit {
     private static final Pattern LEVELS = Pattern.compile("(?m)^\\h*#\\h*rocket-levels\\b(.*)$");
     private static final Pattern FLOOR = Pattern.compile("(?m)^\\h*#\\h*cycle-floor\\b(.*)$");
     private static final Pattern HEIGHTS = Pattern.compile("(?m)^\\h*#\\h*heights\\b(.*)$");
+    private static final Pattern PASSAGE = Pattern.compile("(?m)^\\h*#\\h*passage\\b(.*)$");
+
+    static List<Cruise.Passage> passages(String source) {
+        var match = PASSAGE.matcher(source);
+        var hints = new ArrayList<Cruise.Passage>();
+        while (match.find()) {
+            String[] fields = match.group(1).strip().split("\\h+");
+            if (fields.length != 6 || hints.size() >= Exploration.MAX_RETURNS)
+                throw new IllegalArgumentException("invalid passage");
+            hints.add(new Cruise.Passage(point(fields, 0), point(fields, 3)));
+        }
+        return hints;
+    }
+
+    private static Vec point(String[] fields, int i) {
+        return new Vec(Double.parseDouble(fields[i]), Double.parseDouble(fields[i + 1]),
+                Double.parseDouble(fields[i + 2]));
+    }
 
     // Heights are snapshots of one scan, unlike persistent voxel edits. A
     // formerly loaded column must never be silently reused on a later scan.
@@ -80,15 +98,16 @@ public final class CruiseAudit {
     }
 
     public static Replay.Frame check(String source, int fallbackTier) {
-        return check(Scenario.parse(source), levels(source), fallbackTier, floor(source), Heights.parse(source));
+        return check(Scenario.parse(source), levels(source), fallbackTier, floor(source), Heights.parse(source),
+                passages(source));
     }
 
     public static Replay.Frame check(Scenario input, int tier) {
-        return check(input, null, tier, null, null);
+        return check(input, null, tier, null, null, List.of());
     }
 
     private static Replay.Frame check(Scenario input, String levels, int tier, Integer floor,
-            Heights heights) {
+            Heights heights, List<Cruise.Passage> hints) {
         var task =
                 new Scenario(
                         input.known(),
@@ -115,6 +134,7 @@ public final class CruiseAudit {
                         }, heights);
         reveal(input, 0, cells);
         var pilot = pilot(task, terrain, levels, tier, floor);
+        pilot.suggest(hints);
         var simulation = new Replay(task, terrain);
         var real = simulation.initial();
         for (var control : input.controls()) {
@@ -174,6 +194,7 @@ public final class CruiseAudit {
                             levels(source),
                             level,
                             floor(source));
+            pilot.suggest(passages(source));
             var d = pilot.decide(true);
             String status = d.command() == null ? d.status() : pilot.estimate().status();
             System.out.println(

@@ -8,13 +8,14 @@ import java.util.*;
 /** Bounded, flight-local stack of observed positions and untried exits. */
 final class Exploration {
     private static final int MAX_MARKS = 48;
-    private static final int MAX_RETURNS = 3;
+    static final int MAX_RETURNS = 3;
     private static final int SPACING = 16;
     private static final int LEG = 64;
     private static final int STEP = 4, WIDTH = 33, HEIGHT = 13;
     private record Mark(Vec position, List<Vec> exits) {}
     private final List<Mark> trail = new ArrayList<>();
     private final List<Vec> retired = new ArrayList<>();
+    private final List<Cruise.Passage> learned = new ArrayList<>();
     private int returns;
     private int fork = -1, nextMark, deadline;
     private Vec exit;
@@ -22,6 +23,10 @@ final class Exploration {
 
     boolean active() {
         return exit != null;
+    }
+
+    List<Cruise.Passage> learned() {
+        return List.copyOf(learned);
     }
 
     String phase() {
@@ -83,8 +88,7 @@ final class Exploration {
         int probes = 0;
         for (var q : candidates) {
             if (mark.exits.size() >= 2 || probes >= 2) break;
-            if (retired(q)
-                    || mark.exits.stream().anyMatch(v -> dist(v, q) < SPACING)) continue;
+            if (retired(q) || mark.exits.stream().anyMatch(v -> dist(v, q) < SPACING)) continue;
             // Don't invent a junction between parallel tunnels through a wall.
             probes++;
             if (Corridor.branch(map, mark.position, q)) mark.exits.add(q);
@@ -177,12 +181,17 @@ final class Exploration {
     boolean advance(Corridor leg, Vec p) {
         if (!leg.waypoint()) return false;
         if (!outbound && nextMark == fork && leg.nearFrontier(p, SPACING)) {
-            for (int i = fork + 1; i < trail.size(); i++) retired.add(trail.get(i).position);
+            for (int i = fork + 1; i < trail.size(); i++) {
+                var discarded = trail.get(i).position;
+                retired.add(discarded);
+                learned.removeIf(passage -> dist(discarded, passage.to()) < SPACING);
+            }
             trail.subList(fork + 1, trail.size()).clear();
             outbound = true;
             return true;
         }
         if (outbound && leg.nearFrontier(p, SPACING)) {
+            learned.add(new Cruise.Passage(trail.get(fork).position, p));
             exit = null;
             observe(p);
             return true;
