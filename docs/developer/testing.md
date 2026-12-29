@@ -16,6 +16,21 @@
 
 测试用 GLFW 窗口在创建前强制隐藏并禁用焦点，逐帧检查光标状态。26.3 开始切换到 SDL，单独阻断窗口显示、原生输入传递和鼠标抓取。全部测试客户端使用独立目录和静音音频输出。
 
+## 发布前的客户端检查
+
+推送和 PR 的构建只编译游戏测试入口。发布候选版本时，在 GitHub Actions 的 [Client smoke](../../.github/workflows/client-smoke.yml) 选择对应分支或标签，手动运行六个版本。工作流在 Ubuntu 的 Xvfb 显示环境使用软件渲染，SDL 选用 X11。请核对运行摘要的提交 SHA 与发布提交一致，保留工作流链接和六个版本的结果。此检查独立于下文的联机验证。
+
+每个版本运行 `Ui`。26 系列要求导航和四个不同方向的落地步行通过。1.21 系列要求菜单与选点检查通过，再核验种子 20261229、编号 1 的一次真实飞行。只有完整记录、通过轨迹复核并抵达目的地的样本才通过。26.2 还运行装备、空中改道与接管、预检与备降、地形绕障四组专项检查。每组同时检查进程退出码与本轮输出的验证标记。
+
+本地复测使用 JDK 25、Python 3.13+ 和可用的图形环境。缓存完整时可加 `--offline`。
+
+```sh
+python tools/analysis/client_smoke.py --mc 1.21.1 Ui
+python tools/analysis/client_smoke.py --mc 26.2 Recovery
+```
+
+将第二条命令的 `Recovery` 换成 `Ui`、`Equipment`、`Air` 或 `Relief` 可单独复测。控制台原始输出保存在 `platforms/fabric/mc-<版本>/build/client-<组名>.log`，同一组重跑会覆盖。工作流只发布摘要，原始日志和世界留在运行环境。若环境不支持软件渲染、资产缺失或验证中断，在具备条件的机器使用同一提交复测并注明原因。自然航线未抵达时保留原始结果，核对采样、拒飞、备降和接管，避免换种子掩盖回归。
+
 ## 26 系列专项回归
 
 以下示例默认使用 26.2。其他 26 系列版本请同时替换 `-Pmc` 和任务名，例如 `./gradlew -Pmc=26.4.1 :fabric-26.4.1:runClient -PflightTest -PflightUi`。
@@ -39,9 +54,9 @@
 
 用 `-PflightTest -PflightCaverns -PflightSeed=95402 -PflightCount=6` 在自然生成的地狱抽取起终点并导航。可用 `-PflightSight=5` 缩小飞行视距，或加 `-PflightDistance=352` 在另一片区域抽取落点。世界和快照只保存在测试目录。构建成功只说明测试完成，到达、备降、拒飞及空中交还需分开统计。
 
-用 `-PflightTest -PflightEquipment` 验证满背包自动穿戴与取消倒计时、空胸甲槽、飞行中挪动胸甲和烟花、重复胸甲、空槽被占用、其他模组先换装和空中接管。检查客户端与服务端物品。
+用 `-PflightTest -PflightEquipment` 验证满背包自动穿戴与取消倒计时、空胸甲槽、飞行中挪动胸甲和烟花、重复胸甲、空槽被占用、其他模组先换装和空中接管。打开背包且光标未持物时，分别验证主手、副手和背包取用烟花。检查客户端与服务端物品。
 
-用 `-PflightTest -PflightRecovery` 测试目的地在视距外且头顶受阻、已加载但脚下坐标埋在方块内时的附近备降及分段回放，另测起飞后通道封闭时保留最后一枚烟花并备降、失去备用翼后的继续抵达与备降、无余量暂停，以及推进中目标失效。自然批次可传入 `'-PflightWings=8,84,82'`（PowerShell），依次配置穿戴与备用鞘翅的剩余耐久。
+用 `-PflightTest -PflightRecovery` 检查预检高度边界、带状态效果时拒飞、起飞倒计时内地形变化和滑翔中变更落点。继续测试目的地在视距外且头顶受阻、已加载但脚下坐标埋在方块内时的附近备降及分段回放，另测起飞后通道封闭时保留最后一枚烟花并备降、失去备用翼后的继续抵达与备降、无余量暂停，以及推进中目标失效。自然批次可传入 `'-PflightWings=8,84,82'`（PowerShell），依次配置穿戴与备用鞘翅的剩余耐久。
 
 默认回归还覆盖设置、地点管理、组合键、Esc 清空与重置、滚轮与编号选点、取消倒计时、自动切槽与恢复、起跳和落地视角、自动第三人称切换与恢复、自由观察、零延迟选点取消、创造模式重复点火、背包及暂停续飞。使用 `-PflightTest -PflightUi` 在 `platforms/fabric/mc-26.2/build/navigation/` 单独验证交互和四个方向的落地步行。若该测试目录加载了 Mod Menu 或 Xaero’s Minimap，还会验证可选入口。配合 `-PflightSeed` 时改为通过反引号键列表新增并点击自然地形目标。
 
@@ -49,7 +64,7 @@
 
 测试客户端默认开启开发诊断。交互测试还会切到日常模式，验证结束前不创建记录目录、成功只写摘要、模拟日志故障后正常落地、点击复制绝对目录，以及普通模式下显式录制使用详细记录。`:client:clientChecks` 在独立临时目录中验证条数、总字节和单航段写入限制，以及对旧数据、额外文件和子目录的保护。
 
-用 `-PflightTest -PflightAir` 验证推进中选点延后改道、撤回改道、无支撑时保留原航线、改道后的剩余额度与切槽恢复、主动接管后重新选点和零烟花续飞。用 `-PflightTest -PflightBatch=32101 -PflightCount=18` 单独运行自然地形随机批次，详见[评测方法](../../research/notes/evaluation.md)。
+用 `-PflightTest -PflightAir` 验证推进中选点延后改道、撤回改道、无支撑时保留原航线、改道后的剩余额度与切槽恢复、主动接管后重新选点和零烟花续飞。另测搜索、聊天、背包、光标持物和外部转向下的接管。用 `-PflightTest -PflightBatch=32101 -PflightCount=18` 单独运行自然地形随机批次，详见[评测方法](../../research/notes/evaluation.md)。
 
 ## 独立服务端
 
@@ -68,7 +83,7 @@ python tools/verify_server.py --accept-eula --stall-ms 300 --rtt 100 --jitter 50
 python tools/verify_server.py --accept-eula --stall-at touch --stall-ms 600 --cases divert-exit
 ```
 
-发布前对[版本表](build.md)中每个游戏版本分别执行第一条命令，替换 `--mc`。检查最后一行是 `Dedicated checks passed`。
+发布前对[版本表](build.md)中每个游戏版本分别执行第一条命令，替换 `--mc`。另对每个版本分别使用 `--cases correction` 和 `--cases damage` 单独验证空中异常接管。逐次检查退出码为零且最后一行为 `Dedicated checks passed`。在发布记录中写明 `git rev-parse HEAD`、游戏版本、用例、时延参数和结果，与客户端检查使用同一份干净的提交。未执行或中断的用例须单列。
 
 默认检查联机开关、地点保存、主手和副手点火、背包取用、备用鞘翅、空中改道、重新接手以及两种备降设置。备降用例在起飞后由服务端封闭通道。`divert-cancel` 在首次站稳后主动接管，确认复核结束之前不会断线。`divert-exit` 会断开连接，必须放在最后。额外的 `correction` 用服务端传送制造空中位置突变，检查立即交还控制且不暂停或退出。另可用 `damage` 注入 1 点撞墙伤害，验证接管和日志里的伤害类型。两项均需放在最后或单独运行。
 
