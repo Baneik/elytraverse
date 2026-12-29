@@ -606,10 +606,15 @@ public final class Cruise {
         double leadTime = busy || deploy ? POWER_LEAD : GLIDE_LEAD;
         Vec origin = anticipate ? p.add(v.scale(leadTime)) : p;
         Vec offset = following(p, d) ? corridor.aim(origin, v).add(p.scale(-1)) : null;
+        boolean trackThrust = offset != null && corridor.thrustTracking();
+        // A short descending reference needs only the displacement before
+        // the next impulse. A full drift projection can put it behind us.
+        double drift = trackThrust && corridor.tracking == DIVE ? 1 : POWER_LEAD;
         if (offset != null) {
             // Gliding turns more slowly than a powered turn. Lead the
             // position further to damp the lateral velocity on entry.
             double damping = anticipate ? leadTime : f.boostLeft() > 0 ? 1 : GLIDE_LEAD;
+            if (trackThrust && (busy || deploy)) damping = drift;
             if (corridor.tracking == DAMPED && !busy && !deploy) damping += .5;
             yaw = bearing(offset.add(v.scale(-damping)));
             boost = (d > 15 || ascending && h < 0 || entering(p))
@@ -630,12 +635,15 @@ public final class Cruise {
         }
         double pitch = 0;
         if (offset != null && alternative == 0) {
-            if (anticipate && (busy || ignite)) {
+            if ((anticipate || trackThrust) && (busy || ignite)) {
                 // Steer all three axes from one predicted displacement.
                 // Forcing horizontal thrust on a vertical leg flips the
                 // heading each time the player crosses the guide.
-                var toward = offset.add(v.scale(-POWER_LEAD));
-                pitch = -clamp(toDegrees(atan2(toward.y(), toward.horizontal())) + 2, -90, 90);
+                var toward = offset.add(v.scale(-drift));
+                // On a descent, bias the pitch one degree per block of
+                // predicted height error, bounded so the guide still leads.
+                double bias = corridor.tracking == DIVE ? clamp(lift, -30, 30) : 2;
+                pitch = -clamp(toDegrees(atan2(toward.y(), toward.horizontal())) + bias, -90, 90);
                 yaw = bearing(toward);
             } else if (busy || ignite)
                 pitch = -clamp(toDegrees(atan2(offset.y() - v.y() * 1.2,
@@ -1919,7 +1927,11 @@ public final class Cruise {
         visibleLimit = min(steps + MAZE_LIMIT, TRIAL_LIMIT * 2);
         try {
             var path = maze.next(view, start);
-            for (var tracking : List.of(NORMAL, CLOSE)) {
+            // Only retry a fully observed route. Check the entire flight
+            // before accepting unrestricted three-axis thrust at bends.
+            var modes = frontier ? List.of(NORMAL, CLOSE)
+                    : List.of(NORMAL, CLOSE, aim.y() < start.y() ? DIVE : THRUST);
+            for (var tracking : modes) {
                 if (path.isEmpty() || steps >= visibleLimit) break;
                 var leg = Corridor.trail(path, maze.last() && !frontier).follow(tracking);
                 // A local exit authorizes rolling exploration only when the

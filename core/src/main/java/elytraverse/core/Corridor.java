@@ -11,7 +11,7 @@ final class Corridor {
     private final List<Vec> path;
     private enum End { LANDING, DETOUR, FRONTIER, WAYPOINT, SKY }
     private final End end;
-    enum Tracking { NORMAL, CLOSE, DAMPED, COAST }
+    enum Tracking { NORMAL, CLOSE, DAMPED, COAST, THRUST, DIVE }
     final Tracking tracking;
     private int first;
 
@@ -40,7 +40,11 @@ final class Corridor {
     }
 
     boolean closeTracking() {
-        return tracking == Tracking.CLOSE || tracking == Tracking.DAMPED;
+        return tracking == Tracking.CLOSE || tracking == Tracking.DAMPED || thrustTracking();
+    }
+
+    boolean thrustTracking() {
+        return tracking == Tracking.THRUST || tracking == Tracking.DIVE;
     }
 
     boolean reachedSky(Terrain map, Vec p) {
@@ -192,8 +196,10 @@ final class Corridor {
     Vec aim(Vec p, Vec v) {
         return ahead(p, false, switch (tracking) {
             case NORMAL -> LOOK;
-            case COAST -> LOOK - 1;
+            case COAST, THRUST -> LOOK - 1;
             case CLOSE, DAMPED -> clamp(2.5 + length(v), 3, LOOK);
+            // A longer chord through a descending bend can point below the lip.
+            case DIVE -> min(2 + length(v), LOOK);
         });
     }
 
