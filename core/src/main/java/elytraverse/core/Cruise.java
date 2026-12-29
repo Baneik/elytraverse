@@ -2084,7 +2084,7 @@ public final class Cruise {
     private boolean launchMaze(Terrain view, Vec aim, boolean frontier) {
         if (steps >= 2 * TRIAL_LIMIT) return false;
         var start = frame.position().withY(frame.position().y() + 2.5);
-        var points = Maze.find(view, start, aim);
+        var points = Maze.find(view, start, aim, !frontier);
         if (points.isEmpty()) return false;
         mazeFrontier = frontier;
         lowDeparture = mazeLaunched = false;
@@ -2309,7 +2309,7 @@ public final class Cruise {
         return Corridor.search(view, frame, goal, false, false) == null
                 && Corridor.search(view, frame, goal, true, false) == null
                 && Corridor.detour(view, frame, goal) == null
-                && Maze.find(view, frontier, Corridor.mazeApproach(view, goal)).isEmpty();
+                && Maze.find(view, frontier, Corridor.mazeApproach(view, goal), false).isEmpty();
     }
 
     // Leave room for the final forecast step and for checking the new

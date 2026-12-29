@@ -160,6 +160,7 @@ public final class Checks {
         LaunchChecks.main();
         FlightPolicyChecks.main();
         CruiseChecks.main();
+        MazeContinuationChecks.check();
         EnduranceChecks.main();
     }
 }

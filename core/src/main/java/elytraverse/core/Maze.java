@@ -31,9 +31,13 @@ final class Maze {
     }
 
     static List<Vec> find(Terrain map, Vec start, Vec goal) {
+        return find(map, start, goal, true);
+    }
+
+    static List<Vec> find(Terrain map, Vec start, Vec goal, boolean continueOnOverlap) {
         double distance = dist(start, goal);
         if (distance == 0 || distance > LENGTH) return List.of();
-        return new Maze(map, distance).search(start, goal);
+        return new Maze(map, distance).search(start, goal, continueOnOverlap);
     }
 
     enum Scale { LOCAL, BROAD }
@@ -228,12 +232,13 @@ final class Maze {
         return true;
     }
 
-    private List<Vec> search(Vec start, Vec goal) {
+    private List<Vec> search(Vec start, Vec goal, boolean continueOnOverlap) {
         var forward = seed(start, goal);
         var reverse = seed(goal, start);
         var side = forward;
         var other = reverse;
-        for (int i = 0; i < EXPANSIONS && reads > 0;) {
+        int limit = EXPANSIONS;
+        for (int i = 0; i < limit && reads > 0;) {
             var node = side.queue.poll();
             if (node == null) break;
             var p = node.cell;
@@ -257,6 +262,12 @@ final class Maze {
                 if (!wide(next.x(), next.y(), next.z())) cost += 6 * STEP;
                 side.offer(next, node, cost);
             }
+            // The first shared cell can be a tight squeeze. Give the queues
+            // one chance to settle a better crossing in the usual priority
+            // order, only if they overlap and within the same read budget.
+            if (continueOnOverlap && i == EXPANSIONS && reads > 0
+                    && !Collections.disjoint(forward.best.keySet(), reverse.best.keySet()))
+                limit += EXPANSIONS / 8;
             var swap = side;
             side = other;
             other = swap;
