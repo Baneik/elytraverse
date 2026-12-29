@@ -1432,6 +1432,12 @@ public final class Cruise {
                 && task.target().distance(frame.position()) > CRUISE_DISTANCE;
     }
 
+    private boolean aboveShaft(double drop, double radius) {
+        var p = frame.position();
+        var offset = corridor.aim(p, frame.velocity()).add(p.scale(-1));
+        return offset.y() < -drop && offset.horizontal() < radius;
+    }
+
     private void rememberBurn(int alt, int horizon) {
         burnGuide = null;
         // A retreat may be the only safe ignition. Do not commit the next
@@ -3100,10 +3106,8 @@ public final class Cruise {
         // drop. A climb here can leave thrust bouncing across the shaft.
         // Keep both powered exits if no glide clears the normal horizon.
         if (changePower && rollingBurn() && finalVisible && !corridor.frontier()
-                && following(frame.position(), distance) && frame.velocity().horizontal() < BOOST_SPEED * .5) {
-            var offset = corridor.aim(frame.position(), frame.velocity()).add(frame.position().scale(-1));
-            if (offset.y() < -6 && offset.horizontal() < 3) glideFirst = true;
-        }
+                && following(frame.position(), distance) && frame.velocity().horizontal() < BOOST_SPEED * .5
+                && aboveShaft(6, 3)) glideFirst = true;
         int directions = DIRECTIONS + (glideFirst ? 2 : 0);
         var retries = new ArrayList<Integer>();
         int longest = 0;
@@ -3219,6 +3223,19 @@ public final class Cruise {
                                     deferred,
                                     extended);
                     if (proximity == Proximity.CLEAR) {
+                        // In a descending shaft a short burn can send us back to
+                        // the lip. If one burnout branch makes little progress,
+                        // keep the checked ignition while trying a bounded glide.
+                        if (ignite && changePower && !glideFirst && !seen && rollingBurn()
+                                && (alt == 0 || alt == 1) && checkedProgress < horizon * .5
+                                && frame.velocity().y() < 0 && following(frame.position(), distance)
+                                && aboveShaft(4, 5)) {
+                            fallback = candidate;
+                            fallbackProgress = checkedProgress;
+                            limit = min(limit, steps + CLEARANCE_LIMIT);
+                            power = Power.COAST;
+                            continue;
+                        }
                         if (!wholeRoute && !ignite && changePower && alt == 0 && fallback == null
                                 && slowCoast >= 12)
                             return accept(forwardBoost(candidate, limit, preview, option > 0));
