@@ -182,6 +182,7 @@ final class KineticChecks {
         invalid.observe(Vec.ZERO);
         require(invalid.next() == null, "continued after an impossible velocity");
         refinedGlide();
+        retryEntry();
     }
 
     private static void refinedGlide() {
@@ -196,5 +197,18 @@ final class KineticChecks {
         var capped = ActionSearch.staged(task, gate.map(Block.AIR), 1, fine.steps() - 1, true, false, true);
         require(capped.status() == ActionSearch.Status.STEP_LIMIT && capped.paths().isEmpty()
                 && capped.steps() < fine.steps(), "refinement reset budget");
+    }
+
+    private static void retryEntry() {
+        var gate = new Gate(39, 10);
+        var task = gate.task();
+        var first = ActionSearch.staged(task, gate.map(Block.AIR), 1, BUDGET, true, false, true);
+        require(first.status() == ActionSearch.Status.NO_NOMINAL, "expected a missed entry");
+        var retry = ActionSearch.staged(task, gate.map(Block.AIR), 1, BUDGET, true, false, true, true);
+        var stats = verify(task, gate.map(Block.AIR), gate.map(Block.AIR), retry.paths(), 26, (t, e) -> {});
+        require(retry.slots() == 1 && stats.used1() == 26 && retry.steps() <= BUDGET, "incomplete entry retry");
+        var capped = ActionSearch.staged(task, gate.map(Block.AIR), 1, retry.steps() - 1, true, false, true, true);
+        require(capped.status() == ActionSearch.Status.STEP_LIMIT && capped.paths().isEmpty()
+                && capped.steps() < retry.steps(), "entry retry reset budget");
     }
 }

@@ -16,12 +16,14 @@ import java.util.*;
  * TWIN covers both rockets independently, including paths that use only one.
  * STAGED spends one budget on a single-rocket tree followed by TWIN if needed.
  * The 32 variants add an impulse after the longest nominal burn.
- * Set kinetic.refineGlide to refine the final unpowered leg in STAGED trials.
+ * STAGED trials can refine the final glide (kinetic.refineGlide) or retry
+ * failed approaches with more height and speed (kinetic.retryEntry).
  */
 final class KineticValidation {
     private static final int BUDGET = 165_000;
     private static final boolean SUMMARY = Boolean.getBoolean("kinetic.summary");
     private static final boolean SMOOTH = Boolean.getBoolean("kinetic.smooth");
+    private static final boolean RETRY_ENTRY = Boolean.getBoolean("kinetic.retryEntry");
     private static final boolean REFINE_GLIDE = Boolean.getBoolean("kinetic.refineGlide");
     private enum Profile {
         BASELINE, ORACLE, BLIND, FIXED, MIXED, ROLLING, BRANCH, BRANCH32, TWIN, TWIN32, STAGED, STAGED32;
@@ -96,7 +98,8 @@ final class KineticValidation {
     private void branch(Profile profile) {
         boolean extra = profile == Profile.BRANCH32 || profile == Profile.TWIN32 || profile == Profile.STAGED32;
         int budget = profile.budget();
-        var batch = profile.staged() ? ActionSearch.staged(task, view(), width, budget, extra, SMOOTH, REFINE_GLIDE)
+        var batch = profile.staged()
+                ? ActionSearch.staged(task, view(), width, budget, extra, SMOOTH, REFINE_GLIDE, RETRY_ENTRY)
                 : ActionSearch.tree(task, view(), width, budget, extra, profile.twin() ? 2 : 1, SMOOTH);
         if (batch.steps() > budget) throw new AssertionError("exceeded tree budget");
         if (batch.paths().isEmpty() == (batch.status() == ActionSearch.Status.SUCCESS))

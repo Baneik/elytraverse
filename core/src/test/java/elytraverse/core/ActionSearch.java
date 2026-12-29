@@ -33,7 +33,8 @@ final class ActionSearch {
     private final List<Vec> path = new ArrayList<>();
     private int steps, slots;
     private boolean screenBurnouts, refineGlide;
-    private boolean noGuide, shortBudget;
+    private boolean noGuide, shortBudget, triedSingleLanding;
+    private int reserveTicks;
 
     /** Each array entry describes one tier-one rocket, in request order. */
     static Result solve(Scenario task, Terrain map, int width, int budget, int[] delays, int[] durations) {
@@ -84,13 +85,28 @@ final class ActionSearch {
 
     static Branches staged(Scenario task, Terrain map, int width, int budget,
                            boolean extraImpulse, boolean smooth, boolean refineGlide) {
+        return staged(task, map, width, budget, extraImpulse, smooth, refineGlide, false);
+    }
+
+    static Branches staged(Scenario task, Terrain map, int width, int budget,
+                           boolean extraImpulse, boolean smooth, boolean refineGlide, boolean retryEntry) {
         var search = new ActionSearch(task, map, width, budget, new int[2], new int[2]);
         search.refineGlide = refineGlide;
         search.screenBurnouts = true;
-        var single = search.prove(1, extraImpulse, smooth);
-        if (single.status == Status.SUCCESS || single.status == Status.STEP_LIMIT
-                || single.status == Status.NO_GUIDE || search.stock < 2) return single;
-        return search.prove(2, extraImpulse, smooth);
+        var original = search.prove(1, extraImpulse, smooth);
+        if (search.stock >= 2 && (original.status == Status.NO_NOMINAL || original.status == Status.NO_CONTINUATION))
+            original = search.prove(2, extraImpulse, smooth);
+        if (!retryEntry || !search.triedSingleLanding || original.status == Status.SUCCESS
+                || original.status == Status.STEP_LIMIT) return original;
+
+        // Only retry if a single rocket already brought a candidate into landing range.
+        // A different entry must still prove every timing within the remaining budget.
+        for (int ticks = 2; ticks <= 3; ticks++) {
+            search.reserveTicks = ticks;
+            var retry = search.prove(1, extraImpulse, smooth);
+            if (retry.status == Status.SUCCESS || retry.status == Status.STEP_LIMIT) return retry;
+        }
+        return new Branches(List.of(), search.steps, original.status, original.slots);
     }
 
     private Branches prove(int count, boolean extraImpulse, boolean smooth) {
@@ -402,6 +418,13 @@ final class ActionSearch {
         double error = dist(p, path.get(index));
         double drift = dist(p.add(v.scale(2)), path.get(min(index + 3, end)));
         double score = index - 1.15 * error - .78 * drift - .7 * f.requested();
+        if (reserveTicks > 0) {
+            // A little height over the guide and horizontal speed both help
+            // after an early burnout. Fade this preference into normal braking.
+            double height = p.y() - path.get(index).y() + reserveTicks * v.y();
+            double speedWeight = reserveTicks == 2 ? 2 : 1.5;
+            score += (clamp(height, -3, 4) + speedWeight * v.horizontal()) * min(1, (end - index) / 12.0);
+        }
         if (index >= end - 12) score -= 1.8 * v.horizontal() + max(0, -v.y()) + min(5, f.boostLeft()) * .35;
         return new Node(node.world, f, node.ignition, node.lead, node.parent, node.control, index, score);
     }
@@ -445,6 +468,7 @@ final class ActionSearch {
     }
 
     private Node connect(Node from) {
+        if (slots == 1) triedSingleLanding = true;
         var f = from.frame;
         var limit = task.limits();
         int ticks = min(256, limit.ticks() - f.tick());
