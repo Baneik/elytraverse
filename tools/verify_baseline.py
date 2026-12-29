@@ -11,6 +11,21 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "testing/scenarios"
 BASELINE = ROOT / "research/experiments/migration/baseline.csv"
 FIELDS = ("file", "exit", "status", "steps", "output_sha256")
+PLANNER_REPORT = re.compile(
+    r"(VERIFIED|REJECTED|EXHAUSTED|STEP_LIMIT|TIMEOUT|VERIFICATION_FAILED)"
+    r"(?: reason=[A-Z_]+)? [0-9]+\.[0-9]{3}ms Work\[([^\[\]]*)\]")
+
+
+def planner_result(stderr, name):
+    # JVM startup messages can echo environment options. Never include raw stderr in diagnostics.
+    reports = [match.groups() for line in stderr.splitlines() if (match := PLANNER_REPORT.fullmatch(line))]
+    if len(reports) != 1:
+        raise RuntimeError(f"{name}: expected one Planner report, found {len(reports)}")
+    status, work = reports[0]
+    steps = re.findall(r"(?:^|,)\s*steps=([^,]*)", work)
+    if len(steps) != 1 or not re.fullmatch(r"[0-9]+", steps[0]):
+        raise RuntimeError(f"{name}: expected one integer steps counter")
+    return status, steps[0]
 
 
 def run(jar, package):
@@ -23,12 +38,7 @@ def run(jar, package):
                 capture_output=True, timeout=45, check=False)
             output = process.stdout.replace(b"\r\n", b"\n")
             if entry == "Planner":
-                report = process.stderr.decode("utf-8", "replace")
-                status = report.split()[0]
-                steps = re.search(r"\bsteps=(\d+)", report)
-                if not steps:
-                    raise RuntimeError(report)
-                work = steps.group(1)
+                status, work = planner_result(process.stderr.decode("utf-8", "replace"), path.name)
             else:
                 status = output.decode().splitlines()[-1].split(",")[-1]
                 work = ""
