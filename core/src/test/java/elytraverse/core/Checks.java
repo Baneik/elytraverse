@@ -178,6 +178,8 @@ public final class Checks {
         FlightPolicyChecks.main();
         CruiseChecks.main();
         PushRecoveryChecks.check();
+        NextIgnitionChecks.check();
+        DiversionCostChecks.check();
         MazeContinuationChecks.check();
         EnduranceChecks.main();
     }

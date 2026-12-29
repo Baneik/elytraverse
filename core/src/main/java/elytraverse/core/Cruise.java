@@ -363,6 +363,22 @@ public final class Cruise {
         return !arrival.isEmpty() && arrivalTick + arrival.size() - frame.tick() <= ticks;
     }
 
+    // Only for Diversion's private, unpowered pilot on a single snapshot.
+    // Once guide() is locked to the landing, consecutive horizons repeat
+    // the same commands. Reuse their checked moves, never a live decision.
+    Decision proveGlideStep() {
+        if (arrival.isEmpty()) return decide(false, true);
+        predicting = true;
+        try {
+            var d = decide(false, true);
+            return new Decision(d.status(), d.command(), d.preview(), d.work() - reused,
+                    d.targetKnown(), d.ignitionDeferred(), d.evidence());
+        } finally {
+            reused = 0;
+            predicting = false;
+        }
+    }
+
     public record Estimate(int ticks, int rockets, String status) {
         public boolean enough() {
             return status.equals("PREFIX");
@@ -2268,19 +2284,17 @@ public final class Cruise {
         ascending = frame.position().y() < task.target().center().y();
     }
 
-    // An unpowered forecast ends at the next request. Only test thrust
-    // timings when checking that last request or a new route to the pad.
+    // An unpowered forecast ends at the next request.
     private Outlook forecast(Terrain view, Corridor route, Control expected, boolean powered,
             boolean early, int offset) {
         int limit = !powered ? FORECAST_LIMIT / 2 : route == null ? FORECAST_LIMIT * 2 : FORECAST_LIMIT;
-        return forecast(view, route, expected, powered, early, offset, limit);
+        return forecast(view, route, expected, powered, early, offset, limit, powered ? TRIAL_TICKS : 3 * HORIZON);
     }
 
     private Outlook forecast(Terrain view, Corridor route, Control expected, boolean powered,
-            boolean early, int offset, int limit) {
+            boolean early, int offset, int limit, int horizon) {
         var pilot = new Cruise(this, view);
         if (route != null) pilot.rejoin(route.copy());
-        int horizon = powered ? TRIAL_TICKS : 3 * HORIZON;
         while (pilot.frame.tick() - frame.tick() < horizon && forecastWork < limit) {
             if (layered && route != null && pilot.stalledPassage()) return Outlook.BLOCKED;
             var d = pilot.select(false, false);
@@ -2327,7 +2341,7 @@ public final class Cruise {
     private boolean landingTrials(Terrain view, Corridor route, Control expected, int... offsets) {
         int limit = FORECAST_LIMIT - 3 * SEARCH_LIMIT / 2;
         for (int i = 0; i < offsets.length; i++) {
-            if (forecast(view, route, expected, true, i % 2 == 0, offsets[i], limit) != Outlook.LANDING
+            if (forecast(view, route, expected, true, i % 2 == 0, offsets[i], limit, TRIAL_TICKS) != Outlook.LANDING
                     || forecastWork > limit) return false;
         }
         return true;
@@ -2437,9 +2451,62 @@ public final class Cruise {
                 d.targetKnown(), d.ignitionDeferred(), d.evidence());
     }
 
+    // A clear open-loop burn may leave no executable next turn. Before
+    // the earliest burnout all durations share one prefix per onset.
+    private Decision checkIgnition(Decision d, boolean preview) {
+        // Forecasts do not carry a live rolling burn guide. Never veto
+        // such a guided entrance on the evidence of an unguided turn.
+        if (frame.requested() == 0 || task.start().mode() != Mode.GROUND || trial || predicting || recovering
+                || burnGuide != null || maze != null || layered || exploring() || trialEstimate != null
+                || d.work() >= FORECAST_LIMIT / 2 || Corridor.roof(map, frame.position()) == 0) return d;
+        var view = map.snapshot();
+        forecastWork = d.work();
+        for (int lag = 1; lag <= Plan.DELAY; lag++) {
+            int horizon = 1 + lag + minimumBurn(frame.requested());
+            var result = forecast(view, null, d.command(), true, lag == 1, 0, FORECAST_LIMIT / 2, horizon);
+            if (result != Outlook.BLOCKED || forecastWork >= FORECAST_LIMIT / 2)
+                return new Decision(d.status(), d.command(), d.preview(), forecastWork,
+                        d.targetKnown(), d.ignitionDeferred(), d.evidence());
+        }
+
+        // Try the original pad first. Install only an entire verified glide
+        // and recheck its first command against the live terrain.
+        if (seen && frame.position().y() > task.target().center().y()) {
+            var local = approachTask(frame);
+            var proof = Reachability.smooth(local, (FORECAST_LIMIT - forecastWork) / 2, view);
+            forecastWork += proof.cost();
+            if (proof.path() == null) {
+                proof = Reachability.close(local, FORECAST_LIMIT - forecastWork - HORIZON, view, true);
+                forecastWork += proof.cost();
+            }
+            if (proof.path() != null) {
+                var pilot = new Cruise(this, map);
+                pilot.arrival = Plan.expand(proof.path());
+                pilot.arrivalTick = frame.tick();
+                var glide = pilot.select(preview, false);
+                forecastWork += glide.work();
+                if (glide.command() != null && glide.command().actions().isEmpty()) {
+                    arrival = pilot.arrival;
+                    arrivalTick = pilot.arrivalTick;
+                    nominal = pilot.nominal;
+                    alternative = pilot.alternative;
+                    extended = false;
+                    return new Decision(glide.status(), glide.command(), glide.preview(), forecastWork,
+                            seen, false, null);
+                }
+            }
+        }
+        // A failed diversion must leave the checked command and both
+        // successors intact. An unverified coast is not a safe substitute.
+        seekAlternate = true;
+        return new Decision(d.status(), d.command(), d.preview(), forecastWork,
+                d.targetKnown(), d.ignitionDeferred(), d.evidence());
+    }
+
     private Decision monitor(Decision d, boolean preview) {
-        if (d.command() == null || !seen || frame.mode() != Mode.GLIDE || awaitingCoast()
+        if (d.command() == null || frame.mode() != Mode.GLIDE || awaitingCoast()
                 || !arrival.isEmpty() || exit != null || endurance != null || !stock(frame)) return d;
+        if (!seen) return d.command().actions().contains(IGNITE) ? checkIgnition(d, preview) : d;
         d = coastThroughBend(d, preview);
         boolean ignite = d.command().actions().contains(IGNITE);
         boolean covered = corridor != null || extending || trialEstimate != null || Double.isFinite(ceiling);
@@ -2462,6 +2529,7 @@ public final class Cruise {
                 && Guidance.dot(Physics.prepare(d.command().look()).sight(),
                         task.target().center().add(frame.position().scale(-1))) > 0)
             return settleClimb(d, preview);
+        if (ignite && !last && !seekAlternate) return checkIgnition(d, preview);
         boolean rolling = (extending || reserve)
                 && (checkedBurn != frame.requested() || frame.tick() >= nextForecast);
         if (!last && (ignite || !rolling && (!contactAhead || brakeEarly))) return d;

@@ -99,12 +99,16 @@ public final class Diversion {
     // Estimate whether a level-glide approach would pass below this pad.
     // This only changes search order. A rough turn and brake time uses the
     // settled steering impulse and sink rate, then every route is fully checked.
-    private static boolean projectedBelowLanding(Site site, Vec brake, double vy) {
-        int ticks = GlidePath.legTicks(Tube.sep(brake, site.center()), .015);
-        return Guidance.half(brake.y() - site.center().y(), vy, ticks) < 0;
+    private static boolean projectedBelowLanding(Site site, Vec brake, Vec velocity) {
+        var p = site.center();
+        int ticks = GlidePath.legTicks(Tube.sep(brake, p), .015);
+        // A pad behind the stopping point needs room to reverse as well.
+        if ((p.x() - brake.x()) * velocity.x() + (p.z() - brake.z()) * velocity.z() < 0)
+            ticks += (int) ceil(Cruise.BRAKING_TICKS);
+        return Guidance.half(brake.y() - p.y(), velocity.y(), ticks) < 0;
     }
 
-    private static List<Site> ring(Terrain map, Vec brake, double vy, int bottom, int radius) {
+    private static List<Site> ring(Terrain map, Vec brake, Vec velocity, int bottom, int radius) {
         int top = (int) floor(brake.y()) - 1;
         var sites = new ArrayList<Site>();
         // The inner grid covers 25 columns. Each wider perimeter adds 16 new ones.
@@ -116,9 +120,15 @@ public final class Diversion {
                 if (site != null && site.center().y() < brake.y()) sites.add(site);
             }
         }
-        sites.sort(Comparator.comparing((Site s) -> projectedBelowLanding(s, brake, vy))
+        var vertical = Vec.ZERO.withY(velocity.y());
+        sites.sort(Comparator.comparing((Site s) -> projectedBelowLanding(s, brake, vertical))
                 .thenComparingInt(s -> -(s.support.y() + s.openSides))
                 .thenComparingDouble(s -> Tube.sep(brake, s.center())));
+        // Try at most one forward alternative before the usual first choice.
+        // Keep the two-site ledge shortlist and all later priorities intact.
+        if (radius > 2 && sites.size() > 1 && projectedBelowLanding(sites.getFirst(), brake, velocity)
+                && !projectedBelowLanding(sites.get(1), brake, velocity))
+            Collections.swap(sites, 0, 1);
         return sites;
     }
 
@@ -144,7 +154,7 @@ public final class Diversion {
         if (ticks < original.glideTicks() + 22) return new Search("NO_RESERVE", 0, 0, 0, null);
         var map = new Terrain(original.known(), read);
         var brake = actual.position().add(actual.velocity().withY(0).scale(Cruise.BRAKING_TICKS));
-        double vy = actual.velocity().y();
+        var velocity = actual.velocity();
         int bottom = original.known().min().y();
         List<Site> inner = List.of();
         int work = 0, tried = 0, candidates = 0;
@@ -157,12 +167,12 @@ public final class Diversion {
                 // search, look between its samples for a small ledge beneath
                 // the glider or its projected braking point.
                 int localBottom = max(bottom, (int) floor(brake.y()) - 48);
-                var ledges = new LinkedHashSet<>(ring(map, actual.position(), vy, localBottom, radius));
-                ledges.addAll(ring(map, brake, vy, localBottom, radius));
+                var ledges = new LinkedHashSet<>(ring(map, actual.position(), velocity, localBottom, radius));
+                ledges.addAll(ring(map, brake, velocity, localBottom, radius));
                 ledges.removeAll(inner);
                 sites = ledges.stream().limit(2).toList();
             } else {
-                sites = ring(map, brake, vy, bottom, radius);
+                sites = ring(map, brake, velocity, bottom, radius);
                 if (radius == 8) inner = sites;
             }
             candidates += sites.size();
@@ -202,7 +212,7 @@ public final class Diversion {
         var path = new ArrayList<Control>();
         int work = 0;
         while (pilot.frame().result() == Replay.Result.RUNNING) {
-            var d = pilot.decide(false, true);
+            var d = pilot.proveGlideStep();
             work += d.work();
             if (work > budget || d.command() == null) break;
             if (!d.command().actions().isEmpty())

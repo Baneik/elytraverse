@@ -160,7 +160,7 @@ final class Corridor {
                 && projection(end.add(start.scale(-1)), p.add(start.scale(-1))) < 1;
     }
 
-    private static int roof(Terrain map, Vec p) {
+    static int roof(Terrain map, Vec p) {
         int x = (int) floor(p.x()), y = (int) floor(p.y()), z = (int) floor(p.z());
         for (int h = 1; h <= 96; h++) {
             var shape = map.at(x, y + h, z).shape();
