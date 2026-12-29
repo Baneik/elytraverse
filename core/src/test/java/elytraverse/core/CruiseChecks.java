@@ -696,6 +696,7 @@ final class CruiseChecks {
         MazeRouteChecks.check();
         MazeFlightChecks.check();
         MazeTrackingChecks.check();
+        MazeCoastChecks.check();
         StalledExplorationChecks.check();
         PassageStudy.check();
         ApproachStudy.check();

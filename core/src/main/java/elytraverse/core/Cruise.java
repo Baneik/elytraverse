@@ -622,9 +622,15 @@ public final class Cruise {
         }
         // A full impulse can run past the pad. If the estimated glide outlasts
         // the remaining distance, test coasting first. Keep the powered retry.
-        if ((smooth || maze != null && !mazeFrontier && maze.last())
-                && boost && canIgnite(f) && d <= minimumBurn(f.requested())
-                && s * Guidance.energy(p, v, g) > LEVEL_SINK * d) boost = false;
+        boolean finalLeg = maze != null && !mazeFrontier && maze.last();
+        if ((smooth || finalLeg) && boost && canIgnite(f)
+                && s * Guidance.energy(p, v, g) > LEVEL_SINK * d) {
+            // On the last bend the glider can cross the braking threshold
+            // while waiting for thrust. Compare both positions before firing.
+            int burn = minimumBurn(f.requested());
+            if (d <= burn || finalLeg && task.target().distance(p.add(v.scale(Plan.DELAY))) <= burn)
+                boost = false;
+        }
         boolean ignite = canIgnite(f) && (deploy || power == Power.BOOST || power == Power.AUTO && boost);
         // Estimate separation over the use-to-thrust delay. Client and server
         // ticks can straddle the spawn, so a single move understates the risk.
