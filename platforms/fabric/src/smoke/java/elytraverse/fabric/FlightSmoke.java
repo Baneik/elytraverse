@@ -44,6 +44,10 @@ public final class FlightSmoke implements FabricClientGameTest {
             AirChecks.run(ctx);
             return;
         }
+        if (Boolean.getBoolean("elytraverse.dimensions")) {
+            DimensionChecks.run(ctx);
+            return;
+        }
         var seed = System.getProperty("elytraverse.seed");
         if (Boolean.getBoolean("elytraverse.caverns")) {
             CavernSmoke.run(ctx, seed == null ? "1" : seed);

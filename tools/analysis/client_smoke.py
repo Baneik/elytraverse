@@ -14,6 +14,7 @@ SUITES = {
     "Equipment": {"OUTFIT VERIFIED " + case: 1 for case in (
         "PACK", "EMPTY", "OFFHAND", "MOVED", "AMBIGUOUS", "FILLED", "EXTERNAL",
         "OPEN_MAIN", "OPEN_OFFHAND", "OPEN_PACK", "TAKEOVER")},
+    "Dimensions": {"DIMENSION VERIFIED NETHER": 1, "DIMENSION VERIFIED END": 1},
     "Air": {"AIR PASSED " + case: 1 for case in (
         "REDIRECT", "MANUAL", "SEARCH", "CHAT", "INVENTORY", "CARRYING", "QUEUED", "DROP", "ROTATION")},
     "Recovery": {"PREFLIGHT BOUNDS VERIFIED": 1, "PREFLIGHT ACTIVE_EFFECT VERIFIED": 1,

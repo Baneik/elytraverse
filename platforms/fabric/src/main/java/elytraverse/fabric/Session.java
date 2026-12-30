@@ -33,6 +33,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -93,8 +94,8 @@ final class Session {
         player = mc.player;
         world = mc.level;
         var settings = Settings.INSTANCE;
-        floor = settings.endurance && world.dimension() == net.minecraft.world.level.Level.OVERWORLD
-                ? settings.cycleFloor : null;
+        floor = settings.endurance
+                ? (world.dimension() == Level.NETHER ? settings.netherFloor : settings.cycleFloor) : null;
         airborne = automatic() && player.isFallFlying() && !player.onGround();
         if (automatic()) launchAt = player.tickCount + (airborne ? 0 : Settings.INSTANCE.delay);
     }
@@ -766,7 +767,9 @@ final class Session {
                     break;
                 }
         } else supply = RocketSupply.rolling(options, n);
-        boolean missing = n != 0 && supply == null && !(airborne && floor != null && autoLimit);
+        boolean glideOnly = airborne && autoLimit && floor != null
+                && Survey.allowsEndurance(world, player.getY(), goal);
+        boolean missing = n != 0 && supply == null && !glideOnly;
         levels = supply == null ? "" : supply.levels();
         boolean live = airborne || !exact && n != 0;
         n = levels.length();

@@ -27,7 +27,8 @@ final class Settings {
     boolean endurance, diagnostics, disconnectOnDiversion;
     private Set<UUID> enabledServers = new HashSet<>();
     transient boolean batch;
-    int cycleFloor = Endurance.DEFAULT_FLOOR;
+    static final int NETHER_ROOF_Y = 128, DEFAULT_NETHER_FLOOR = 160;
+    int cycleFloor = Endurance.DEFAULT_FLOOR, netherFloor = DEFAULT_NETHER_FLOOR;
     static final int MIN_FLOOR = -64, MAX_FLOOR = 512;
     boolean autoThirdPerson, showRoute = true, restore = true;
     int detail, trail, marker, opacity = 75;
@@ -48,6 +49,8 @@ final class Settings {
             s.cap = Math.clamp(s.cap, -1, RocketSupply.MAX);
             if (s.cycleFloor < MIN_FLOOR || s.cycleFloor > MAX_FLOOR)
                 s.cycleFloor = Endurance.DEFAULT_FLOOR;
+            if (s.netherFloor < NETHER_ROOF_Y || s.netherFloor > MAX_FLOOR)
+                s.netherFloor = DEFAULT_NETHER_FLOOR;
             s.opacity = Math.clamp(s.opacity, 0, 100);
             s.detail = Math.clamp(s.detail, 0, 2);
             s.trail = Math.clamp(s.trail, 0, 4);

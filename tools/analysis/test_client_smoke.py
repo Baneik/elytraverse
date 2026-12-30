@@ -17,6 +17,14 @@ class ClientSmokeTest(unittest.TestCase):
         passed = navigation + "".join(f"WALK PASSED key={key}\n" for key in range(4))
         self.assertEqual(verify(passed, "Ui", False, None), 5)
 
+    def test_dimensions_require_both_landings(self):
+        roof = "DIMENSION VERIFIED NETHER floor=160\n"
+        end = "DIMENSION VERIFIED END floor=336\n"
+        self.assertEqual(verify(roof + end, "Dimensions", False, None), 2)
+        for incomplete in (roof, end, roof + roof, end + end):
+            with self.assertRaises(ValueError):
+                verify(incomplete, "Dimensions", False, None)
+
     def test_relief_requires_all_ridges_and_each_vertical_case(self):
         lines = [f"RELIEF Ridge[x={x}]\n" for x in (-64, 0, 72)]
         lines.extend(f"VERTICAL VERIFIED {case}\n" for case in ("SHORT", "MINE", "NETHER"))

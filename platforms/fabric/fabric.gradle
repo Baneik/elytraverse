@@ -184,6 +184,7 @@ if (flightTest) {
         if (endurance) vmArg '-Delytraverse.endurance=true'
         if (navigation) vmArg '-Delytraverse.ui=true'
         if (project.hasProperty('flightAir')) vmArg '-Delytraverse.air=true'
+        if (project.hasProperty('flightDimensions')) vmArg '-Delytraverse.dimensions=true'
         if (project.hasProperty('flightRelief')) vmArg '-Delytraverse.relief=true'
         if (project.hasProperty('flightEnclosure')) vmArg '-Delytraverse.enclosure=true'
         if (project.hasProperty('flightSurfaces')) vmArg '-Delytraverse.surfaces=true'

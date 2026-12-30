@@ -41,6 +41,8 @@
   "elytraverse.chat.server_disabled": "请在策略中为此服务器开启联机飞行",
   "elytraverse.strategy.endurance": "长距节省   %s",
   "elytraverse.strategy.floor": "俯冲最低 Y",
+  "elytraverse.strategy.roof_floor": "顶层最低 Y",
+  "elytraverse.strategy.roof_tip": "仅在起点和目标脚底均达到 Y=%s 时使用。顶层俯冲最低高度默认 Y=%s，短途仍用普通策略。",
   "elytraverse.strategy.floor_range": "俯冲最低 Y 需在 %s 至 %s 之间",
   "elytraverse.strategy.invalid": "请检查等待秒数、烟花上限和高度数值",
   "elytraverse.display.trail": "航线   %s",

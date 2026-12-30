@@ -35,7 +35,7 @@ jobs:
           command -v xauth
           cases=(Ui)
           if [[ "$MC" == "26.2" ]]; then
-            cases+=(Equipment Air Recovery Relief)
+            cases+=(Equipment Air Recovery Relief Dimensions)
           fi
           for suite in "${cases[@]}"; do
             echo "Running $suite"

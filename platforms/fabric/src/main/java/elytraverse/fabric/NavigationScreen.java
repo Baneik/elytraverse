@@ -9,10 +9,12 @@ import static elytraverse.fabric.Messages.tr;
 import static elytraverse.fabric.FlightHud.*;
 import static elytraverse.fabric.Settings.INSTANCE;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.*;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.Level;
 
 import com.mojang.blaze3d.platform.InputConstants;
 
@@ -40,7 +42,8 @@ final class NavigationScreen extends GameScreen {
     private String delay = Double.toString(INSTANCE.delay / 20.),
             cap = INSTANCE.cap < 0 ? "" : "" + INSTANCE.cap;
     private boolean endurance = INSTANCE.endurance;
-    private String floor = Integer.toString(INSTANCE.cycleFloor);
+    private final boolean nether;
+    private String floor;
     private String notice = "", search = "", empty = "";
     private int offset, pages;
     private boolean map;
@@ -61,6 +64,9 @@ final class NavigationScreen extends GameScreen {
 
     NavigationScreen(Screen parent, Page page) {
         super(Component.literal(page == Page.SELECT ? tr("menu.select") : tr("menu.title")));
+        var level = Minecraft.getInstance().level;
+        nether = level != null && level.dimension() == Level.NETHER;
+        floor = Integer.toString(nether ? INSTANCE.netherFloor : INSTANCE.cycleFloor);
         this.parent = parent;
         owner = page == Page.SELECT ? Elytraverse.active : null;
         this.page = page;
@@ -161,9 +167,10 @@ final class NavigationScreen extends GameScreen {
             try {
                 double seconds = Double.parseDouble(delay);
                 int n = cap.isBlank() ? -1 : Integer.parseInt(cap.strip());
-                int y = endurance ? Integer.parseInt(floor.strip()) : INSTANCE.cycleFloor;
-                if (y < Settings.MIN_FLOOR || y > Settings.MAX_FLOOR) {
-                    notice = tr("strategy.floor_range", Settings.MIN_FLOOR, Settings.MAX_FLOOR);
+                int min = nether ? Settings.NETHER_ROOF_Y : Settings.MIN_FLOOR;
+                int y = endurance ? Integer.parseInt(floor.strip()) : min;
+                if (y < min || y > Settings.MAX_FLOOR) {
+                    notice = tr("strategy.floor_range", min, Settings.MAX_FLOOR);
                     return false;
                 }
                 if (!Double.isFinite(seconds)
@@ -175,7 +182,10 @@ final class NavigationScreen extends GameScreen {
                 INSTANCE.delay = (int) Math.ceil(seconds * 20);
                 INSTANCE.cap = n;
                 INSTANCE.endurance = endurance;
-                INSTANCE.cycleFloor = y;
+                if (endurance) {
+                    if (nether) INSTANCE.netherFloor = y;
+                    else INSTANCE.cycleFloor = y;
+                }
             } catch (NumberFormatException ex) {
                 notice = tr("strategy.invalid");
                 return false;
@@ -296,7 +306,11 @@ final class NavigationScreen extends GameScreen {
                     endurance = !endurance;
                     rebuildWidgets();
                 });
-        if (endurance) input("Y", floor, 238, 119, 62, s -> floor = s);
+        if (endurance) {
+            var field = input("Y", floor, 238, 119, 62, s -> floor = s);
+            if (nether) field.setTooltip(Tooltip.create(Component.literal(tr("strategy.roof_tip",
+                    Settings.NETHER_ROOF_Y, Settings.DEFAULT_NETHER_FLOOR))));
+        }
         var server = ServerScope.connected(minecraft);
         if (server != null) {
             button(tr("strategy.server", toggle(Elytraverse.available(minecraft))), 0, 143, 146, () -> {
@@ -740,7 +754,7 @@ final class NavigationScreen extends GameScreen {
         if (page == Page.STRATEGY) {
             line(g, tr("strategy.delay"), 0, 53);
             line(g, tr("strategy.limit"), 0, 77);
-            if (endurance) line(g, tr("strategy.floor"), 154, 125);
+            if (endurance) line(g, tr(nether ? "strategy.roof_floor" : "strategy.floor"), 154, 125);
             if (seedBox != null) line(g, tr("strategy.seed"), 0, 173);
             else if (Elytraverse.local(minecraft)) {
                 line(g, tr("strategy.seed"), 0, 149);

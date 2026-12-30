@@ -14,6 +14,7 @@ import elytraverse.core.Scenario.*;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.SlabBlock;
@@ -54,6 +55,12 @@ final class Survey implements elytraverse.client.Preflight.View {
     long nanos, peak;
     private int edits;
 
+    static boolean allowsEndurance(ClientLevel level, double feet, Target target) {
+        if (level.dimension() == Level.OVERWORLD || level.dimension() == Level.END) return true;
+        return level.dimension() == Level.NETHER && feet >= Settings.NETHER_ROOF_Y
+                && target.center().y() >= Settings.NETHER_ROOF_Y;
+    }
+
     Survey(ClientLevel level, Start start, Target target, Gear gear, int count, boolean live) {
         this(level, start, target, gear, count, live, null, 0);
     }
@@ -64,12 +71,18 @@ final class Survey implements elytraverse.client.Preflight.View {
         this.live = live;
         this.level = level;
         this.start = start;
-        this.target = target;
         this.gear = gear;
         this.count = count;
         var p = start.position();
         var g = target.center();
-        cycleFloor = live && floor != null && Endurance.useful(start, target, floor) ? floor : null;
+        // Re-evaluate the measured endpoints on redirects and airborne takeovers.
+        cycleFloor = live && floor != null && allowsEndurance(level, p.y(), target)
+                && Endurance.useful(start, target, floor) ? floor : null;
+        boolean roof = cycleFloor != null && level.dimension() == Level.NETHER;
+        // An integer place normally accepts a surface up to one block lower.
+        // Never resolve a roof destination into a hole through the bedrock.
+        this.target = roof && g.y() == Settings.NETHER_ROOF_Y && target.drop() > 0
+                ? new Target(target.surface(), g, target.radius(), target.tolerance()) : target;
         if (live) {
             if (!level.getWorldBorder().isWithinBounds((int) floor(g.x()), (int) floor(g.z())))
                 throw new IllegalArgumentException("WORLD_BORDER");
@@ -77,9 +90,10 @@ final class Survey implements elytraverse.client.Preflight.View {
             // Every high-altitude sample still goes through the loaded-chunk check in read().
             int top = max(GameData.top(level), (int) ceil(p.y()));
             if (cycleFloor != null) top = max(top, cycleFloor);
+            int bottom = roof ? Settings.NETHER_ROOF_Y - 1 : GameData.bottom(level);
             bounds =
                     new Box(
-                            new Cell(-30000000, GameData.bottom(level), -30000000),
+                            new Cell(-30000000, bottom, -30000000),
                             new Cell(30000000, top + 256, 30000000));
             return;
         }
