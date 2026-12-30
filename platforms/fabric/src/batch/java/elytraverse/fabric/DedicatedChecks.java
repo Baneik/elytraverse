@@ -85,6 +85,7 @@ public final class DedicatedChecks implements ClientModInitializer {
 
     private void serverSettings(Minecraft mc) {
         String address = mc.getCurrentServer().ip;
+        var here = ServerScope.address(address);
         // Exercise all 64 bits without using the actual test world's seed.
         Long sample = Long.MIN_VALUE + 1;
         var screen = new NavigationScreen(null, NavigationScreen.Page.STRATEGY);
@@ -93,18 +94,18 @@ public final class DedicatedChecks implements ClientModInitializer {
         input.setFocused(true);
         input.setValue("0");
         screen.tick();
-        if (ServerSeed.forServer(address).value() != null)
+        if (here.seed().value() != null)
             throw new AssertionError("Persisted a partial seed while typing");
         input.setFocused(false);
         screen.tick();
-        if (!Long.valueOf(0).equals(ServerSeed.forServer(address).value()))
+        if (!Long.valueOf(0).equals(here.seed().value()))
             throw new AssertionError("Seed not saved on focus loss");
         input.setValue(sample.toString());
         screen.onClose();
-        if (Game.screen(mc) != null || !sample.equals(ServerSeed.forServer(address).value()))
+        if (Game.screen(mc) != null || !sample.equals(here.seed().value()))
             throw new AssertionError("Server seed not saved on close");
-        if (!sample.equals(ServerSeed.forServer(" " + address + " ").value())
-                || ServerSeed.forServer("other.invalid").value() != null)
+        if (!sample.equals(ServerScope.address(" " + address + " ").seed().value())
+                || ServerScope.address("other.invalid").seed().value() != null)
             throw new AssertionError("Incorrect server seed scope");
         if (Elytraverse.available(mc) || Places.get(mc) != null || Elytraverse.active != null)
             throw new AssertionError("Editing the seed enabled navigation");
@@ -115,22 +116,28 @@ public final class DedicatedChecks implements ClientModInitializer {
             throw new AssertionError("Server seed did not round-trip");
         seedField(screen).setValue("9223372036854775808");
         screen.onClose();
-        if (Game.screen(mc) != screen || !sample.equals(ServerSeed.forServer(address).value()))
+        if (Game.screen(mc) != screen || !sample.equals(here.seed().value()))
             throw new AssertionError("Out-of-range seed accepted or overwrote the previous value");
         seedField(screen).setValue(sample.toString());
         press(screen, tr("strategy.server", tr("common.off")));
         if (!Elytraverse.available(mc) || !sample.equals(Places.get(mc).seed()))
             throw new AssertionError("Saved seed unavailable after opt-in");
+        if (!Settings.load().enabled(here) || Settings.load().enabled(ServerScope.address("other.invalid")))
+            throw new AssertionError("Server preference was not isolated");
+        press(screen, tr("strategy.server", tr("common.on")));
+        if (Settings.load().enabled(here) || Places.get(mc) != null)
+            throw new AssertionError("Opt-out not saved");
+        press(screen, tr("strategy.server", tr("common.off")));
         press(screen, tr("strategy.logout", tr("common.off")));
         screen.onClose();
-        if (!ServerSeed.forServer(address).save(0L)) throw new AssertionError("Cannot update seed fixture");
+        if (!here.seed().save(0L)) throw new AssertionError("Cannot update seed fixture");
         screen = new NavigationScreen(null, NavigationScreen.Page.STRATEGY);
         Game.open(mc, screen);
         if (!"0".equals(seedField(screen).getValue()) || !Long.valueOf(0).equals(Places.get(mc).seed()))
             throw new AssertionError("Displayed seed disagrees with navigation");
         seedField(screen).setValue("");
         press(screen, tr("menu.display"));
-        var cleared = ServerSeed.forServer(address);
+        var cleared = here.seed();
         if (cleared.readOnly() || cleared.value() != null || Places.get(mc).seed() != null)
             throw new AssertionError("Switching tabs did not clear the server seed");
         screen.onClose();
@@ -172,8 +179,9 @@ public final class DedicatedChecks implements ClientModInitializer {
         }
         if (!joined) {
             if (!Elytraverse.remote(mc) || Game.screen(mc) != null || Game.overlay(mc)) return;
-            if (Elytraverse.available(mc) || Places.get(mc) != null || Elytraverse.active != null)
-                throw new AssertionError("Not opt-in");
+            if (Elytraverse.active != null || Elytraverse.available(mc) != (index > 0)
+                    || (Places.get(mc) != null) != (index > 0))
+                throw new AssertionError("Unexpected server flight preference on join " + index);
             if (index > 0) {
                 // Reconnect only in this harness, after the server observed the logout.
                 if (mc.player.tickCount < 20) return;
@@ -186,9 +194,9 @@ public final class DedicatedChecks implements ClientModInitializer {
             var book = Places.get(mc);
             String address = mc.getCurrentServer().ip;
             String dimension = GameData.dimension(mc.level);
-            if (!book.file.equals(Places.serverFile(" " + address + " ", dimension))
-                    || book.file.equals(Places.serverFile("other.invalid", dimension))
-                    || book.file.equals(Places.serverFile(address, "minecraft:the_nether")))
+            if (!book.file.equals(ServerScope.address(" " + address + " ").places(dimension))
+                    || book.file.equals(ServerScope.address("other.invalid").places(dimension))
+                    || book.file.equals(ServerScope.address(address).places("minecraft:the_nether")))
                 throw new AssertionError("Incorrect server or dimension scope");
             if (!book.replace(null, test)) throw new AssertionError("Cannot save place");
             Places.reset();
@@ -252,7 +260,7 @@ public final class DedicatedChecks implements ClientModInitializer {
             if (trial.name.equals("resume")) {
                 resumeAt = mc.player.tickCount + active.current().boostLeft();
                 Elytraverse.stop("CANCELLED");
-                Elytraverse.toggleTrial(mc);
+                Elytraverse.toggleServer(mc);
                 if (Elytraverse.available(mc) || Places.get(mc) != null)
                     throw new AssertionError("Opt-out did not disable navigation");
                 manual = true;
@@ -260,7 +268,7 @@ public final class DedicatedChecks implements ClientModInitializer {
             }
         }
         if (manual) {
-            if (!Elytraverse.available(mc)) Elytraverse.toggleTrial(mc);
+            if (!Elytraverse.available(mc)) Elytraverse.toggleServer(mc);
             if (!Elytraverse.available(mc) || !last.gliding()) throw new AssertionError("Lost manual glide");
             if (!GlideWatch.ready(mc.player)) return;
             if (mc.player.tickCount < resumeAt) throw new AssertionError("Opt-out shortened rocket hold");

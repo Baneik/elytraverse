@@ -1600,7 +1600,7 @@ final class Session {
         if (valid()) log.event("final", "actual", Sample.capture(player));
         if (cruise != null) log.event("cruise", "work", totalWork, "targetKnown", seen);
         boolean emergency = emergency(reason);
-        boolean pause = emergency && local(mc);
+        boolean pause = emergency && canPause(mc);
         // Only the verified settlement path in after() can authorize a remote exit.
         boolean logout = reason.equals("DIVERTED") && diverting() && stable >= 20
                 && valid() && remote(mc) && Settings.INSTANCE.disconnectOnDiversion

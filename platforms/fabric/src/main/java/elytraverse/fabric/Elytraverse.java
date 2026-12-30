@@ -21,7 +21,6 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.*;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.*;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.ChunkPos;
@@ -35,7 +34,6 @@ public final class Elytraverse implements ClientModInitializer {
     static final ExecutorService WORKER =
             Executors.newSingleThreadExecutor(
                     Thread.ofPlatform().daemon().name("elytraverse-solver").factory());
-    private static ClientPacketListener trial;
 
     static Session active;
     static String lastResult;
@@ -67,27 +65,26 @@ public final class Elytraverse implements ClientModInitializer {
     }
 
     static boolean local(Minecraft mc) {
-        var server = mc.getSingleplayerServer();
-        return mc.player != null && mc.level != null && server != null && !server.isPublished();
+        return mc.player != null && mc.level != null && mc.getSingleplayerServer() != null;
+    }
+
+    static boolean canPause(Minecraft mc) {
+        return local(mc) && !mc.getSingleplayerServer().isPublished();
     }
 
     static boolean remote(Minecraft mc) {
-        if (mc.player == null || mc.level == null || mc.getSingleplayerServer() != null)
-            return false;
-        var server = mc.getCurrentServer();
-        return server != null && !server.isRealm() && !server.ip.isBlank()
-                && mc.getConnection() != null && mc.getConnection().getConnection().isConnected();
+        return ServerScope.connected(mc) != null;
     }
 
-    // Permission is scoped to this connection, never to the next server the player joins.
-    static void toggleTrial(Minecraft mc) {
-        if (active != null || !remote(mc)) return;
-        trial = trial == mc.getConnection() ? null : mc.getConnection();
-        if (trial == null) Places.reset();
+    static boolean toggleServer(Minecraft mc) {
+        var server = ServerScope.connected(mc);
+        if (active != null || server == null || !Settings.INSTANCE.toggle(server)) return false;
+        if (!Settings.INSTANCE.enabled(server)) Places.reset();
+        return true;
     }
 
     static boolean available(Minecraft mc) {
-        return local(mc) || trial != null && trial == mc.getConnection() && remote(mc);
+        return local(mc) || Settings.INSTANCE.enabled(ServerScope.connected(mc));
     }
 
     static String unavailableMessage(Minecraft mc, String key) {
@@ -375,7 +372,6 @@ public final class Elytraverse implements ClientModInitializer {
                 (handler, mc) ->
                         mc.execute(
                                 () -> {
-                                    if (trial == handler) trial = null;
                                     if (mc.getConnection() != null && mc.getConnection() != handler)
                                         return;
                                     GlideWatch.reset();

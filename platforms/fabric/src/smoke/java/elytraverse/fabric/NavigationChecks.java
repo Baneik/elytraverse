@@ -271,33 +271,71 @@ final class NavigationChecks {
                             + camera.xRot());
     }
 
+    // Exercise the integrated server's real isPublished() branch without
+    // advertising the test world or opening a port on the host machine.
+    private static void lan(Minecraft mc) {
+        var server = mc.getSingleplayerServer();
+        var book = Places.get(mc);
+        if (!canPause(mc)) throw new AssertionError("singleplayer pause unavailable");
+        try {
+            var scope = server.getClass().getDeclaredField("multiplayerScope");
+            scope.setAccessible(true);
+            var original = scope.get(server);
+            try {
+                scope.set(server, net.minecraft.server.MinecraftServer.MultiplayerScope.LAN);
+                if (!server.isPublished() || !available(mc) || remote(mc) || canPause(mc)
+                        || Places.get(mc) != book || book.seed() != server.overworld().getSeed())
+                    throw new AssertionError("LAN host lost local navigation or can pause");
+            } finally {
+                scope.set(server, original);
+            }
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
     private static void seeds(Minecraft mc) {
         var book = Places.get(mc);
         if (book == null || book.seed() == null || book.seed() != mc.getSingleplayerServer().overworld().getSeed())
             throw new AssertionError("missing integrated world seed");
+        var realm = new com.mojang.realmsclient.dto.RealmsServer();
+        realm.id = 42;
+        realm.activeSlot = 1;
+        var first = ServerScope.of(realm.toServerData("first.invalid"));
+        var moved = ServerScope.of(realm.toServerData("other.invalid"));
+        realm.activeSlot = 2;
+        var second = ServerScope.of(realm.toServerData("first.invalid"));
+        realm.id++;
+        var unrelated = ServerScope.of(realm.toServerData("first.invalid"));
+        if (first == null || !first.id.equals(moved.id) || first.id.equals(second.id)
+                || second.id.equals(unrelated.id) || first.id.equals(ServerScope.address("first.invalid").id)
+                || !first.places("overworld").equals(moved.places("overworld"))
+                || first.places("overworld").equals(second.places("overworld"))
+                || first.seed().file().equals(second.seed().file()))
+            throw new AssertionError("Realm scope");
         var address = java.util.UUID.randomUUID() + ".invalid";
-        var store = ServerSeed.forServer(address);
+        var store = ServerScope.address(address).seed();
         var path = store.file();
         if (store.readOnly() || store.value() != null || Files.exists(path)
-                || !path.equals(ServerSeed.forServer("  " + address.toUpperCase(java.util.Locale.ROOT) + " ").file())
-                || path.equals(ServerSeed.forServer(address + ":25566").file())
+                || !path.equals(ServerScope.address("  " + address.toUpperCase(java.util.Locale.ROOT) + " ").seed().file())
+                || path.equals(ServerScope.address(address + ":25566").seed().file())
                 || path.toString().contains(address))
             throw new AssertionError("seed scope");
         try {
             try {
                 for (long n : new long[] {Long.MIN_VALUE, Long.MAX_VALUE, 0}) {
-                    if (!store.save(n) || !Long.valueOf(n).equals(ServerSeed.forServer(address).value()))
+                    if (!store.save(n) || !Long.valueOf(n).equals(ServerScope.address(address).seed().value()))
                         throw new AssertionError("server seed round trip");
                 }
-                var stale = ServerSeed.forServer(address);
-                if (!store.save(null) || ServerSeed.forServer(address).value() != null)
+                var stale = ServerScope.address(address).seed();
+                if (!store.save(null) || ServerScope.address(address).seed().value() != null)
                     throw new AssertionError("seed clear");
                 if (stale.save(1L) || !stale.readOnly() || stale.value() != null
-                        || ServerSeed.forServer(address).value() != null)
+                        || ServerScope.address(address).seed().value() != null)
                     throw new AssertionError("stale editor restored an externally cleared seed");
                 for (String invalid : List.of("", "1.0", "2e4", "9223372036854775808", "[]", "4".repeat(129))) {
                     Files.writeString(path, invalid);
-                    var damaged = ServerSeed.forServer(address);
+                    var damaged = ServerScope.address(address).seed();
                     if (!damaged.readOnly() || damaged.value() != null || damaged.save(2L)
                             || !Files.readString(path).equals(invalid))
                         throw new AssertionError("damaged seed file");
@@ -364,6 +402,7 @@ final class NavigationChecks {
         ctx.runOnClient(
                 mc -> {
                     seeds(mc);
+                    lan(mc);
                     placeFiles(mc);
                     placeSupport();
                     var settings = Settings.INSTANCE;

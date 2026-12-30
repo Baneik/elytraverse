@@ -10,7 +10,6 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.level.storage.LevelResource;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 
@@ -34,33 +33,21 @@ final class Places {
         String dimension = GameData.dimension(mc.level);
         var server = mc.getSingleplayerServer();
         if (server == null) {
-            String address = mc.getCurrentServer().ip;
-            var places = new Places(mc.level, serverFile(address, dimension));
-            places.seed = ServerSeed.forServer(address).value();
+            var scope = ServerScope.connected(mc);
+            if (scope == null) return null;
+            var places = new Places(mc.level, scope.places(dimension));
+            places.seed = scope.seed().value();
             return places;
         }
         long seed = server.overworld().getSeed();
         var save = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
-        var places = new Places(mc.level, scopedFile("places", save + "\n" + seed + "\n" + dimension));
+        var places = new Places(mc.level, file(save + "\n" + seed + "\n" + dimension));
         places.seed = seed;
         return places;
     }
 
-    private static String serverScope(String address) {
-        return "server\n" + address.strip().toLowerCase(Locale.ROOT);
-    }
-
-    static Path serverFile(String address, String dimension) {
-        return scopedFile("places", serverScope(address) + "\n" + dimension);
-    }
-
-    static Path serverSeedFile(String address) {
-        return scopedFile("seeds", serverScope(address));
-    }
-
-    private static Path scopedFile(String folder, String scope) {
-        var id = UUID.nameUUIDFromBytes(scope.getBytes(StandardCharsets.UTF_8));
-        return Settings.ROOT.resolve(folder).resolve(id + ".json");
+    static Path file(String scope) {
+        return Settings.ROOT.resolve("places").resolve(ServerScope.identifier(scope) + ".json");
     }
 
     static Places get(Minecraft mc) {

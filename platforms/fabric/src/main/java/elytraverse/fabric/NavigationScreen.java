@@ -192,10 +192,10 @@ final class NavigationScreen extends GameScreen {
         return enabled ? tr("common.on") : tr("common.off");
     }
 
-    private void seedField() {
+    private void seedField(ServerScope scope) {
         if (seedConnection != minecraft.getConnection()) {
             seedConnection = minecraft.getConnection();
-            seedStore = ServerSeed.forServer(minecraft.getCurrentServer().ip);
+            seedStore = scope.seed();
             Places.syncSeed(minecraft, seedStore.value());
             seedText = Objects.toString(seedStore.value(), "");
             seedEdited = false;
@@ -297,17 +297,19 @@ final class NavigationScreen extends GameScreen {
                     rebuildWidgets();
                 });
         if (endurance) input("Y", floor, 238, 119, 62, s -> floor = s);
-        if (Elytraverse.remote(minecraft)) {
+        var server = ServerScope.connected(minecraft);
+        if (server != null) {
             button(tr("strategy.server", toggle(Elytraverse.available(minecraft))), 0, 143, 146, () -> {
-                Elytraverse.toggleTrial(minecraft);
+                if (seedConnection != minecraft.getConnection()) return;
+                notice = Elytraverse.toggleServer(minecraft) ? "" : tr("menu.save_failed");
                 book = Places.get(minecraft);
                 rebuildWidgets();
-            }).active = Elytraverse.active == null;
+            }).active = Elytraverse.active == null && !INSTANCE.readOnly;
             button(tr("strategy.logout", toggle(INSTANCE.disconnectOnDiversion)), 154, 143, 146, () -> {
                 INSTANCE.disconnectOnDiversion = !INSTANCE.disconnectOnDiversion;
                 rebuildWidgets();
             });
-            seedField();
+            seedField(server);
         }
     }
 

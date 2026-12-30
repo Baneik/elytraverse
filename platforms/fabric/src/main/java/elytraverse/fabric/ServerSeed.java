@@ -16,11 +16,7 @@ final class ServerSeed {
     private Long value;
     private boolean readOnly;
 
-    static ServerSeed forServer(String address) {
-        return new ServerSeed(Places.serverSeedFile(address));
-    }
-
-    private ServerSeed(Path file) {
+    ServerSeed(Path file) {
         this.file = file;
         try {
             value = read();

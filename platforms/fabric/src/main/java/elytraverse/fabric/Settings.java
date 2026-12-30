@@ -16,7 +16,7 @@ import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
 
-/** Preferences are global. Place files are keyed separately for each save or server and dimension. */
+/** Server flight is opt-in per server. Store only opaque IDs in the global settings. */
 final class Settings {
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().create();
     static final Path ROOT = FabricLoader.getInstance().getConfigDir().resolve("elytraverse");
@@ -25,6 +25,7 @@ final class Settings {
 
     int delay = 40, cap = -1;
     boolean endurance, diagnostics, disconnectOnDiversion;
+    private Set<UUID> enabledServers = new HashSet<>();
     transient boolean batch;
     int cycleFloor = Endurance.DEFAULT_FLOOR;
     static final int MIN_FLOOR = -64, MAX_FLOOR = 512;
@@ -42,6 +43,7 @@ final class Settings {
             if (Files.notExists(FILE)) return new Settings();
             var data = JSON.fromJson(Files.readString(FILE), JsonObject.class);
             var s = JSON.fromJson(data, Settings.class);
+            if (s.enabledServers == null) s.enabledServers = new HashSet<>();
             s.delay = Math.max(0, s.delay);
             s.cap = Math.clamp(s.cap, -1, RocketSupply.MAX);
             if (s.cycleFloor < MIN_FLOOR || s.cycleFloor > MAX_FLOOR)
@@ -125,6 +127,19 @@ final class Settings {
             case 161, 162 -> "world." + (code - 160);
             default -> "unknown";
         };
+    }
+
+    boolean enabled(ServerScope server) {
+        return server != null && enabledServers.contains(server.id);
+    }
+
+    boolean toggle(ServerScope server) {
+        boolean wasEnabled = enabledServers.remove(server.id);
+        if (!wasEnabled) enabledServers.add(server.id);
+        if (save()) return true;
+        if (wasEnabled) enabledServers.add(server.id);
+        else enabledServers.remove(server.id);
+        return false;
     }
 
     boolean save() {
