@@ -111,8 +111,8 @@ python tools/analysis/motion.py "<游戏目录>/logs/elytraverse" > motion.csv
 下例使用 26.2。请按摘要中的 `minecraft` 和 `mod` 选择与记录匹配的 JAR，以免角度取整或低速制动差异影响回放。
 
 ```sh
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.5.0+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.5.0+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.5.0+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
-java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.5.0+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.6.0+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/departure.view" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.6.0+mc26.2-fabric.jar elytraverse.core.CruiseAudit "<本次目录>/selected.flight" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.6.0+mc26.2-fabric.jar elytraverse.core.CheckPlan "<本次目录>/input.task" 1
+java -cp platforms/fabric/mc-26.2/build/libs/elytraverse-0.6.0+mc26.2-fabric.jar elytraverse.core.Replay "<本次目录>/selected.flight" > replay.csv
 ```
