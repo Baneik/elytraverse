@@ -774,7 +774,7 @@ final class Session {
         boolean live = airborne || !exact && n != 0;
         n = levels.length();
         targetEvent(goal, n, live);
-        if (!player.getActiveEffects().isEmpty()) {
+        if (FlightEffects.blocked(player)) {
             stop("ACTIVE_EFFECT");
             return;
         }
@@ -1099,7 +1099,7 @@ final class Session {
             if (!mc.isPaused()) before = Sample.capture(player);
             return;
         }
-        if (!mc.isPaused() && !player.getActiveEffects().isEmpty()) {
+        if (!mc.isPaused() && FlightEffects.blocked(player)) {
             stop("ACTIVE_EFFECT");
             return;
         }
@@ -1277,7 +1277,7 @@ final class Session {
         if (invalid != null) return invalid;
         var fault = FlightMonitor.check(before, actual, frame);
         if (fault != null) return fault;
-        if (!player.getActiveEffects().isEmpty()) return "ACTIVE_EFFECT";
+        if (FlightEffects.blocked(player)) return "ACTIVE_EFFECT";
         if (frame.mode() == Mode.LANDING) {
             var target = landing();
             if (target.outside(actual.p()) || !FlightMonitor.atLandingHeight(actual.p().y(), target.center().y()))
@@ -1319,7 +1319,7 @@ final class Session {
     // Only a live automatic flight with its original authorization may attempt recovery.
     private boolean recoverPush(Sample actual, Replay.Frame expected) {
         if (cruise == null || cmd == null || !automatic() || !originalRoute() || cruise.recovering()
-                || invalid != null || unavailable() || !player.getActiveEffects().isEmpty()
+                || invalid != null || unavailable() || FlightEffects.blocked(player)
                 || groundInput() || actual.wings() <= 3 || supply == null
                 || abs(IEEEremainder(actual.look().yaw() - expected.look().yaw(), 360)) > .01
                 || abs(actual.look().pitch() - expected.look().pitch()) > .01
@@ -1462,7 +1462,7 @@ final class Session {
         else Game.status(mc, Component.literal(text));
     }
 
-    private static String explain(String reason) {
+    private String explain(String reason) {
         if (reason.startsWith("PLAN_") || reason.startsWith("PREFIX_")) {
             String code = reason.substring(reason.indexOf('_') + 1);
             if (code.startsWith("APPROACH_") || code.equals("SLIDE")) return tr("reason.approach");
@@ -1523,7 +1523,7 @@ final class Session {
             case "INVALID AREA_LIMIT", "INVALID OCCUPANCY_LIMIT" -> tr("reason.area_limit");
             case "GEAR_CHANGED", "ROCKET_CHANGED" -> tr("reason.gear_changed");
             case "PLAYER_CHANGED" -> tr("reason.player_changed");
-            case "ACTIVE_EFFECT" -> tr("reason.active_effect");
+            case "ACTIVE_EFFECT" -> tr("reason.active_effect", FlightEffects.blockers(player));
             case "DEPLOY_REJECTED" -> tr("reason.deploy_rejected");
             case "USE_REJECTED" -> tr("reason.use_rejected");
             case "POSITION_DRIFT" -> tr("reason.position");

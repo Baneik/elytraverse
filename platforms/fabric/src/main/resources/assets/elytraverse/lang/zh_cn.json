@@ -236,7 +236,7 @@
   "elytraverse.reason.area_limit": "超过静态快照范围，请缩短距离",
   "elytraverse.reason.gear_changed": "装备或可用烟花已变化",
   "elytraverse.reason.player_changed": "角色状态或鞘翅耐久不满足试飞条件",
-  "elytraverse.reason.active_effect": "角色仍有状态效果，请等所有效果结束后再选点",
+  "elytraverse.reason.active_effect": "%s 会阻止自动飞行，请等效果结束后再选点。",
   "elytraverse.reason.deploy_rejected": "未能展开鞘翅",
   "elytraverse.reason.use_rejected": "未能使用烟花",
   "elytraverse.reason.drift": "实测飞行状态偏离预测，后续操纵已作废",

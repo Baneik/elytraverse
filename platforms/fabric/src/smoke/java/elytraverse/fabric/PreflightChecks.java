@@ -25,6 +25,7 @@ import net.minecraft.world.level.block.Blocks;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.List;
 
 import static elytraverse.fabric.Elytraverse.*;
 
@@ -45,19 +46,25 @@ final class PreflightChecks {
             level.setBlock(new BlockPos(X + 4, 319, 0), Blocks.OAK_FENCE.defaultBlockState(), 2);
             p.setGameMode(GameType.SURVIVAL);
             p.teleportTo(X + .5, 190, .5);
-            p.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, 1200));
+            for (var effect : List.of(MobEffects.NIGHT_VISION, MobEffects.HASTE, MobEffects.RESISTANCE,
+                    MobEffects.FIRE_RESISTANCE, MobEffects.STRENGTH, MobEffects.REGENERATION,
+                    MobEffects.WATER_BREATHING, MobEffects.INVISIBILITY, MobEffects.SPEED, MobEffects.SLOWNESS,
+                    MobEffects.SLOW_FALLING))
+                p.addEffect(new MobEffectInstance(effect, 1200));
             p.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
             p.getInventory().setItem(9, new ItemStack(Items.ELYTRA));
             p.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.FIREWORK_ROCKET));
         });
         world.getConnection().waitForClientboundPackets();
         ctx.waitFor(mc -> mc.player.onGround() && mc.player.getY() == 190
-                && mc.player.hasEffect(MobEffects.NIGHT_VISION)
+                && mc.player.getActiveEffects().size() == 11 && mc.player.hasEffect(MobEffects.SLOW_FALLING)
                 && mc.player.getInventory().getItem(9).is(Items.ELYTRA)
                 && mc.level.getBlockState(new BlockPos(X, 317, 100)).is(Blocks.STONE), 300);
         ctx.runOnClient(PreflightChecks::bounds);
         countdown(ctx, world);
         glide(ctx, world);
+        world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().getFirst().removeAllEffects());
+        ctx.waitFor(mc -> mc.player.getActiveEffects().isEmpty(), 40);
     }
 
     private static void bounds(Minecraft mc) {
@@ -93,12 +100,13 @@ final class PreflightChecks {
         var place = new Place("Countdown", X, 190, 100, 0, null);
         ctx.runOnClient(mc -> {
             depart(mc, place);
-            if (!"ACTIVE_EFFECT".equals(lastResult) || active != null || !mc.player.onGround())
-                throw new AssertionError("night vision did not prevent launch " + lastResult);
+            if (!"ACTIVE_EFFECT".equals(lastResult) || active != null || !mc.player.onGround()
+                    || !FlightEffects.blockers(mc.player).equals(MobEffects.SLOW_FALLING.value().getDisplayName().getString()))
+                throw new AssertionError("expected only slow falling to prevent launch " + lastResult);
         });
         world.getServer().runOnServer(server ->
-                server.getPlayerList().getPlayers().getFirst().removeEffect(MobEffects.NIGHT_VISION));
-        ctx.waitFor(mc -> !mc.player.hasEffect(MobEffects.NIGHT_VISION), 40);
+                server.getPlayerList().getPlayers().getFirst().removeEffect(MobEffects.SLOW_FALLING));
+        ctx.waitFor(mc -> !mc.player.hasEffect(MobEffects.SLOW_FALLING) && mc.player.getActiveEffects().size() == 10, 40);
         ctx.runOnClient(mc -> {
             mc.player.setYRot(0);
             mc.player.setXRot(0);
@@ -195,6 +203,10 @@ final class PreflightChecks {
         wall(world, false);
         ctx.waitFor(mc -> mc.level.getBlockState(obstacle).isAir() && GlideWatch.ready(mc.player), 30);
         ctx.runOnClient(mc -> chooseGlide(mc, place));
+        ctx.waitFor(mc -> active != null && active.flying(), 12);
+        world.getServer().runOnServer(server ->
+                server.getPlayerList().getPlayers().getFirst().removeEffect(MobEffects.SPEED));
+        ctx.waitFor(mc -> !mc.player.hasEffect(MobEffects.SPEED), 40);
         ctx.waitFor(mc -> lastResult != null, 450);
         var file = ctx.computeOnClient(mc -> {
             if (!"DIVERTED".equals(lastResult))

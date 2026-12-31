@@ -21,7 +21,7 @@
 
 ### 第一次起飞
 
-将与你的游戏版本匹配的 **Elytraverse** 和 [Fabric API](https://modrinth.com/mod/fabric-api) 放入 [Fabric](https://fabricmc.net/use/installer/) 实例的 `mods` 目录。把鞘翅和普通烟花放进背包，等所有状态效果结束后在开阔处站稳。起飞时翼途会自动穿上鞘翅，落地后尝试换回原来的胸甲。
+将与你的游戏版本匹配的 **Elytraverse** 和 [Fabric API](https://modrinth.com/mod/fabric-api) 放入 [Fabric](https://fabricmc.net/use/installer/) 实例的 `mods` 目录。把鞘翅和普通烟花放进背包，在开阔处站稳。夜视、速度等[支持的效果](docs/user/guide.md#安装与第一次试飞)可以保留。起飞时翼途会自动穿上鞘翅，落地后尝试换回原来的胸甲。
 
 | | 操作 |
 | --- | --- |
