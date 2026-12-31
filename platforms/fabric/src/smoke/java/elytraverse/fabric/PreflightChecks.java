@@ -62,6 +62,7 @@ final class PreflightChecks {
                 && mc.level.getBlockState(new BlockPos(X, 317, 100)).is(Blocks.STONE), 300);
         ctx.runOnClient(PreflightChecks::bounds);
         countdown(ctx, world);
+        jumpBoost(ctx, world);
         glide(ctx, world);
         world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().getFirst().removeAllEffects());
         ctx.waitFor(mc -> mc.player.getActiveEffects().isEmpty(), 40);
@@ -107,25 +108,8 @@ final class PreflightChecks {
         world.getServer().runOnServer(server ->
                 server.getPlayerList().getPlayers().getFirst().removeEffect(MobEffects.SLOW_FALLING));
         ctx.waitFor(mc -> !mc.player.hasEffect(MobEffects.SLOW_FALLING) && mc.player.getActiveEffects().size() == 10, 40);
-        ctx.runOnClient(mc -> {
-            mc.player.setYRot(0);
-            mc.player.setXRot(0);
-            var settings = Settings.INSTANCE;
-            int delay = settings.delay, cap = settings.cap;
-            settings.delay = 200;
-            settings.cap = 1;
-            try {
-                depart(mc, place);
-            } finally {
-                settings.delay = delay;
-                settings.cap = cap;
-            }
-        });
-        ctx.waitFor(mc -> ready() || lastResult != null, 150);
-        ctx.runOnClient(mc -> {
-            if (!ready() || active.flying()) throw new AssertionError("expected countdown " + lastResult);
-            System.out.println("PREFLIGHT ACTIVE_EFFECT VERIFIED");
-        });
+        preview(ctx, place);
+        System.out.println("PREFLIGHT ACTIVE_EFFECT VERIFIED");
         // The new overhang leaves a legal jump but the detour exceeds one rocket.
         var roof = new BlockPos(X, 194, 0);
         world.getServer().runOnServer(server ->
@@ -154,6 +138,72 @@ final class PreflightChecks {
         System.out.println("PREFLIGHT COUNTDOWN VERIFIED");
     }
 
+    private static void preview(ClientGameTestContext ctx, Place place) {
+        ctx.runOnClient(mc -> {
+            mc.player.setYRot(0);
+            mc.player.setXRot(0);
+            var settings = Settings.INSTANCE;
+            int delay = settings.delay, cap = settings.cap;
+            settings.delay = 200;
+            settings.cap = 1;
+            try {
+                depart(mc, place);
+            } finally {
+                settings.delay = delay;
+                settings.cap = cap;
+            }
+        });
+        ctx.waitFor(mc -> ready() || lastResult != null, 150);
+        ctx.runOnClient(mc -> {
+            if (!ready() || active.flying()) throw new AssertionError("expected countdown " + lastResult);
+        });
+    }
+
+    // Replace a verified normal jump during countdown, then lose the effect after deployment.
+    private static void jumpBoost(ClientGameTestContext ctx, TestSingleplayerContext world) {
+        var roof = new BlockPos(X, 194, 0);
+        var overhang = new BlockPos(X, 194, 32);
+        world.getServer().runOnServer(server -> {
+            server.overworld().setBlockAndUpdate(roof, Blocks.AIR.defaultBlockState());
+            server.overworld().setBlockAndUpdate(overhang, Blocks.AIR.defaultBlockState());
+        });
+        ctx.waitFor(mc -> mc.level.getBlockState(roof).isAir() && mc.level.getBlockState(overhang).isAir(), 40);
+        preview(ctx, new Place("Jump", X, 190, 100, 0, null));
+        ctx.runOnClient(mc -> {
+            if (active.task.start().jumpPower() != Physics.DEFAULT_JUMP_POWER)
+                throw new AssertionError("expected an ordinary jump");
+        });
+        world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().getFirst()
+                .addEffect(new MobEffectInstance(MobEffects.JUMP_BOOST, 1200, 1)));
+        ctx.waitFor(mc -> mc.player.hasEffect(MobEffects.JUMP_BOOST), 40);
+        ctx.runOnClient(mc -> active.launchAt = mc.player.tickCount);
+        ctx.waitFor(mc -> lastResult != null || mc.player.isFallFlying(), 60);
+        ctx.runOnClient(mc -> {
+            if (active == null || !active.flying() || active.task.start().jumpPower() != .42f + .2f)
+                throw new AssertionError("stale jump power " + lastResult);
+        });
+        world.getServer().runOnServer(server ->
+                server.getPlayerList().getPlayers().getFirst().removeEffect(MobEffects.JUMP_BOOST));
+        ctx.waitFor(mc -> !mc.player.hasEffect(MobEffects.JUMP_BOOST), 40);
+        ctx.waitFor(mc -> lastResult != null, 450);
+        var dir = ctx.computeOnClient(mc -> {
+            if (!"SUCCESS".equals(lastResult) || !mc.player.onGround())
+                throw new AssertionError("boosted arrival " + lastResult);
+            return lastDirectory;
+        });
+        ctx.waitFor(mc -> Files.exists(dir.resolve("summary.json")), 80);
+        try {
+            var view = Scenario.parseTask(Files.readString(dir.resolve("departure.view")));
+            String text = Files.readString(dir.resolve("selected.flight"));
+            if (view.start().jumpPower() != .42f + .2f || !view.start().equals(Scenario.parse(text).start())
+                    || CruiseAudit.check(text, 1).result() != Replay.Result.SUCCESS)
+                throw new AssertionError("boosted departure did not replay");
+        } catch (IOException ex) {
+            throw new AssertionError(ex);
+        }
+        System.out.println("PREFLIGHT JUMP_BOOST VERIFIED");
+    }
+
     private static void wall(TestSingleplayerContext world, boolean closed) {
         world.getServer().runOnServer(server -> {
             var state = (closed ? Blocks.STONE : Blocks.AIR).defaultBlockState();
@@ -175,6 +225,7 @@ final class PreflightChecks {
             server.overworld().setBlockAndUpdate(pad, Blocks.STONE.defaultBlockState());
             p.getInventory().setItem(9, ItemStack.EMPTY);
             p.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.ELYTRA));
+            p.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.FIREWORK_ROCKET));
             p.teleportTo(X + .5, 246, .5);
         });
         ctx.waitFor(mc -> mc.player.onGround() && mc.player.getY() == 246 && WingSupply.wearing(mc.player)

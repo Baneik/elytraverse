@@ -6,13 +6,17 @@ import static elytraverse.core.Scenario.Action.IGNITE;
 /** Only the simulated environment receives the actual pair of rocket lifetimes. */
 final class FlightPolicyChecks {
     static Scenario platform(int n, int distance) {
+        return platform(n, distance, Physics.DEFAULT_JUMP_POWER);
+    }
+
+    private static Scenario platform(int n, int distance, float jumpPower) {
         return Scenario.parseTask(
                 """
                 flight 1
                 known -22 53 -20 22 180 %d
                 fill 0 SOLID -3 63 -3 3 63 3
                 fill 0 SOLID:pad -2 63 %d 2 63 %d
-                start GROUND 0.5 64 0.5 0 0 0 0 0
+                start GROUND 0.5 64 0.5 0 0 0 0 0 %s
                 gear 420 %d 0
                 target pad 0.5 64 %s 0.6 0
                 limits 550 %d 0.35 0.2
@@ -21,6 +25,7 @@ final class FlightPolicyChecks {
                                 Math.max(260, distance + 40),
                                 distance - 2,
                                 distance + 2,
+                                jumpPower,
                                 n,
                                 distance + .5,
                                 n));
@@ -64,6 +69,7 @@ final class FlightPolicyChecks {
             verify(platform(1, 100), level);
             verify(platform(2, 220), level);
         }
+        verify(platform(1, 100, .42f + .2f), 1);
         var tiny = FlightPolicy.solve(platform(2, 220), 1, 10);
         if (tiny.policy() != null || tiny.work() > 10) throw new AssertionError("budget");
         System.out.println("Flight policy checks passed");

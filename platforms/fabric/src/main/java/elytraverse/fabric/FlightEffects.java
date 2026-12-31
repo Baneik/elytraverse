@@ -14,7 +14,7 @@ final class FlightEffects {
     private static final Set<ResourceKey<MobEffect>> SUPPORTED = Set.of(
             vanilla("night_vision"), vanilla("haste"), vanilla("resistance"), vanilla("fire_resistance"),
             vanilla("strength"), vanilla("regeneration"), vanilla("water_breathing"), vanilla("invisibility"),
-            vanilla("speed"), vanilla("slowness"));
+            vanilla("speed"), vanilla("slowness"), vanilla("jump_boost"));
 
     private static ResourceKey<MobEffect> vanilla(String name) {
         return ResourceKey.create(Registries.MOB_EFFECT, GameData.id("minecraft", name));

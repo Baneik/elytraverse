@@ -20,7 +20,16 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
     public record Push(int tick, Vec position, Vec velocity) {}
     public enum Mode { GROUND, AIR, GLIDE, LANDING }
     public enum Action { JUMP, DEPLOY, IGNITE }
-    public record Start(Mode mode, Vec position, Vec velocity, Look look) {}
+    public record Start(Mode mode, Vec position, Vec velocity, Look look, float jumpPower) {
+        public Start(Mode mode, Vec position, Vec velocity, Look look) {
+            this(mode, position, velocity, look, Physics.DEFAULT_JUMP_POWER);
+        }
+
+        public Start {
+            require(jumpPower >= Physics.MIN_SPEED && jumpPower <= 128, "jump power out of range");
+            require(mode == Mode.GROUND || jumpPower == Physics.DEFAULT_JUMP_POWER, "jump power requires GROUND");
+        }
+    }
     public record Gear(int durability, int rockets, int boostTicks) {}
     public record Target(String surface, Vec center, double radius, double tolerance, int drop) {
         public Target(String surface, Vec center, double radius, double tolerance) {
@@ -94,13 +103,16 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
                         known = box(f, 1);
                     }
                     case "start" -> {
-                        require(start == null && f.length == 10, "expected one start mode x y z vx vy vz yaw pitch");
+                        require(start == null && (f.length == 10 || f.length == 11),
+                                "expected one start mode x y z vx vy vz yaw pitch [jumpPower]");
                         Mode mode = Mode.valueOf(f[1]);
                         Vec v = vector(f, 5);
                         require(mode != Mode.LANDING, "cannot start during landing");
                         require(mode != Mode.GROUND || v.y() == 0, "expected zero ground vertical speed");
                         require(v.horizontal() <= 128 && Math.abs(v.y()) <= 128, "initial speed out of range");
-                        start = new Start(mode, vector(f, 2), v, look(f, 8));
+                        require(f.length == 10 || mode == Mode.GROUND, "jump power requires GROUND");
+                        start = new Start(mode, vector(f, 2), v, look(f, 8),
+                                f.length == 10 ? Physics.DEFAULT_JUMP_POWER : Float.parseFloat(f[10]));
                     }
                     case "gear" -> {
                         require(gear == null && f.length == 4, "expected one gear durability rockets boostTicks");

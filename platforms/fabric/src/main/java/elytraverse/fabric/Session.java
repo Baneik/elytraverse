@@ -262,6 +262,12 @@ final class Session {
     private int waitUntil, quietUntil, loaded;
 
     private void groundProbe() {
+        // Waiting for chunks or a seed prediction can outlast a beacon or potion.
+        if (survey.start.jumpPower() != jumpPower(player)) {
+            survey = view(survey.target, survey.count, false, true);
+            waiting = visibleRefusal = null;
+            missing.clear();
+        }
         if (prediction != null) {
             if (prediction.running() && System.nanoTime() - predictionDeadline < 0) return;
             var worker = prediction;
@@ -830,7 +836,8 @@ final class Session {
                         glide ? Mode.GLIDE : Mode.GROUND,
                         position(player),
                         glide ? velocity(player) : Vec.ZERO,
-                        look(player)),
+                        look(player),
+                        glide ? Physics.DEFAULT_JUMP_POWER : jumpPower(player)),
                 goal,
                 new Gear(live ? wings.durability() : wings.launchLife(), count, 0),
                 count,
@@ -1165,8 +1172,18 @@ final class Session {
                 stop("GEAR_CHANGED");
                 return;
             }
+            if (!airborne && prepared == null && task.start().jumpPower() != jumpPower(player)) {
+                // A static policy was verified off-thread for one particular jump.
+                stop("JUMP_CHANGED");
+                return;
+            }
             if (!airborne && prepared != null) {
-                var checked = prepared.recheck(survey, levels, survey.cycleFloor);
+                Preflight checked;
+                if (prepared.task().start().jumpPower() != jumpPower(player)) {
+                    survey = view(survey.target, survey.count, false, true);
+                    checked = Preflight.plan(survey, survey.freeze().withTarget(prepared.landing()),
+                            levels, survey.cycleFloor, prepared.pilot().suggestions());
+                } else checked = prepared.recheck(survey, levels, survey.cycleFloor);
                 if (checked != prepared) {
                     prepare(checked);
                     if (active != this) return;
@@ -1264,6 +1281,11 @@ final class Session {
         if (cmd.actions().contains(Action.IGNITE)
                 && (supply == null || supply.remaining() != survey.count - current().requested())) {
             stop("ROCKET_CHANGED");
+            return;
+        }
+        // Equipping wings can itself change the jump attribute.
+        if (cmd.actions().contains(Action.JUMP) && task.start().jumpPower() != jumpPower(player)) {
+            stop("JUMP_CHANGED");
             return;
         }
         var failure = issue(mc, cmd, supply, log);
@@ -1523,6 +1545,7 @@ final class Session {
             case "INVALID AREA_LIMIT", "INVALID OCCUPANCY_LIMIT" -> tr("reason.area_limit");
             case "GEAR_CHANGED", "ROCKET_CHANGED" -> tr("reason.gear_changed");
             case "PLAYER_CHANGED" -> tr("reason.player_changed");
+            case "JUMP_CHANGED" -> tr("reason.jump_changed");
             case "ACTIVE_EFFECT" -> tr("reason.active_effect", FlightEffects.blockers(player));
             case "DEPLOY_REJECTED" -> tr("reason.deploy_rejected");
             case "USE_REJECTED" -> tr("reason.use_rejected");

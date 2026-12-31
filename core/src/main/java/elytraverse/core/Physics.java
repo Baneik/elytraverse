@@ -4,6 +4,7 @@ package elytraverse.core;
 public final class Physics {
     private Physics() {}
 
+    public static final float DEFAULT_JUMP_POWER = 0.42f;
     static final double MIN_SPEED = 0.003, GLIDE_DRAG = 0.99f, STEERING = 0.1;
 
     enum Model { STANDARD, ROUNDED, AXIS }
@@ -64,8 +65,12 @@ public final class Physics {
     }
 
     public static Step travel(Vec velocity, boolean grounded, boolean jump) {
+        return travel(velocity, grounded, jump, DEFAULT_JUMP_POWER);
+    }
+
+    static Step travel(Vec velocity, boolean grounded, boolean jump, float jumpPower) {
         Vec v = trim(velocity);
-        Vec move = jump ? v.withY(0.42f) : grounded ? v.withY(0) : v;
+        Vec move = jump ? v.withY(jumpPower) : grounded ? v.withY(0) : v;
         double drag = grounded ? 0.91f * 0.6f : 0.91f;
         double vertical = grounded && !jump ? 0 : (move.y() - 0.08) * 0.98f;
         return new Step(move, new Vec(move.x() * drag, vertical, move.z() * drag));

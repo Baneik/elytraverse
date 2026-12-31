@@ -48,7 +48,7 @@ final class Launch {
         var terrain = new Terrain(task.known());
         for (var edit : task.edits().getOrDefault(0, List.of())) terrain.fill(0, edit.box(), edit.block());
         Vec origin = start.position();
-        var jump = Physics.travel(Vec.ZERO, true, true);
+        var jump = Physics.travel(Vec.ZERO, true, true, start.jumpPower());
         if (terrain.sweep(origin, jump.move(), STANDING, null).kind() != Kind.CLEAR) {
             return new Scan(List.of(), 1, 0);
         }
@@ -77,19 +77,16 @@ final class Launch {
     record Exit(int delay, int forward, int impulses, int burn, double bearing) {
         // Two lift-free ticks roughly halve the upward speed. Leveling then
         // keeps the feet between one and two blocks above the launch pad
-        // across the usual onset window. Six ticks instead start a low pass
+        // across the usual onset window. With a normal jump, six ticks start a low pass
         // with the feet descending at about 0.69 blocks above the floor.
         static final int RISE = 2, DROP = 6, MAX_FORWARD = 8;
         private static final double LOW_PITCH = -toDegrees(asin(.02 / .85));
-        private static final double DROP_PITCH = preserveDescent();
 
         // An early server impulse halves the descent speed just before entry.
         // Replace that half on the ignition tick, then fly the level segment.
-        private static double preserveDescent() {
-            var v = Physics.travel(Vec.ZERO, true, true).velocity();
-            for (int i = 0; i < DROP; i++) v = Physics.glide(v, new Look(0, 90), false).velocity();
+        private static double preserveDescent(Vec v) {
             double descent = Physics.glide(v, new Look(0, 0), false).move().y();
-            return -toDegrees(asin(.5 * descent / .85));
+            return -toDegrees(asin(clamp(.5 * descent / .85, -1, 1)));
         }
 
         // Rejoin normal steering after the low pass without pulling up.
@@ -114,9 +111,9 @@ final class Launch {
             return new Exit(delay, forward, impulses, ticks, bearing);
         }
 
-        private double pitch(int tick, int used) {
+        private double pitch(int tick, int used, Vec velocity) {
             if (tick < fire()) return 90;
-            if (delay == DROP && tick == fire()) return DROP_PITCH;
+            if (delay == DROP && tick == fire()) return preserveDescent(velocity);
             if (used >= forward) return -90;
             return delay == 0 ? 0 : LOW_PITCH;
         }
@@ -125,7 +122,7 @@ final class Launch {
             int tick = f.tick() + 1;
             int used = f.boostLeft() == 0 ? 0 : burn - f.boostLeft();
             if (tick == 1) return new Scenario.Control(1, GlidePath.look(bearing, 0), Set.of(JUMP));
-            var look = GlidePath.look(bearing, pitch(tick, used));
+            var look = GlidePath.look(bearing, pitch(tick, used, f.velocity()));
             if (tick == 2) return new Scenario.Control(1, look, delay == 0 ? Set.of(DEPLOY, IGNITE) : Set.of(DEPLOY));
             return new Scenario.Control(1, look, tick == fire() ? Set.of(IGNITE) : Set.of());
         }
@@ -136,8 +133,9 @@ final class Launch {
 
         record Openings(List<Sector> sectors, int steps, boolean prefixBlocked) {}
 
-        Openings scan(Terrain terrain, Vec origin) {
-            var jump = Physics.travel(Vec.ZERO, true, true);
+        Openings scan(Terrain terrain, Scenario.Start start) {
+            Vec origin = start.position();
+            var jump = Physics.travel(Vec.ZERO, true, true, start.jumpPower());
             var blocked = new ArrayList<Span>();
             int steps = 1;
             Vec[] positions = new Vec[Plan.DELAY + 1], velocities = new Vec[Plan.DELAY + 1];
@@ -150,7 +148,7 @@ final class Launch {
                 for (int lag = Plan.ACK; lag <= Plan.DELAY; lag++) {
                     int tick = fire() + lag + used;
                     if (tick < 2) continue;
-                    var step = Physics.glide(velocities[lag], new Look(0, pitch(tick, used)), used >= 0);
+                    var step = Physics.glide(velocities[lag], new Look(0, pitch(tick, used, velocities[lag])), used >= 0);
                     steps++;
                     Vec p = positions[lag], q = p.add(step.move());
                     project(blocked, terrain, origin, p.y(), step.move().y(), p.z(), q.z());

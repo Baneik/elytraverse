@@ -41,6 +41,11 @@ public final class LaunchChecks {
                 + "fill 0 SLAB:launch -2 0 -2 2 0 2\nfill 0 SOLID -2 3 -2 2 3 2\n";
         var immediate = LaunchStudy.straight(Scenario.parseTask(text), 0);
         check(immediate.result() == Replay.Result.INPUT_END && immediate.position().z() >= 3.3, "early deploy");
+        var high = Scenario.parseTask(text.replace("start GROUND 0.5 0.5 0.5 0 0 0 0 0",
+                "start GROUND 0.5 0.5 0.5 0 0 0 0 0 0.72"));
+        check(Launch.scan(high).steps() == 1, "boosted jump must check standing clearance");
+        var blocked = LaunchStudy.straight(high, 0);
+        check(blocked.tick() == 1 && blocked.result() == Replay.Result.BLOCKED, "boosted jump hit ceiling");
         var late = Replay.run(Scenario.parse(text + "control 2 0 0 JUMP\ncontrol 1 0 0 DEPLOY\n"), f -> {});
         check(late.tick() == 2 && late.result() == Replay.Result.BLOCKED, "standing under ceiling");
     }

@@ -57,7 +57,7 @@ public final class PlannerChecks {
         var v = s.velocity();
         var look = new Physics.Look(rotate ? s.look().yaw() + 90 : -s.look().yaw(), s.look().pitch());
         var start = new Start(s.mode(), transform(s.position(), rotate), rotate
-                ? new Vec(-v.z(), v.y(), v.x()) : new Vec(-v.x(), v.y(), v.z()), look);
+                ? new Vec(-v.z(), v.y(), v.x()) : new Vec(-v.x(), v.y(), v.z()), look, s.jumpPower());
         var g = t.target();
         var target = new Target(g.surface(), transform(g.center(), rotate), g.radius(), g.tolerance());
         var edits = t.edits().get(0).stream().map(e -> new Edit(transform(e.box(), rotate), e.block())).toList();

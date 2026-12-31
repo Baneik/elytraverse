@@ -296,7 +296,7 @@ public final class Replay {
         if (mode == LANDING) return slide();
         if (mode == GLIDE && attitude == null) attitude = Physics.prepare(look);
         var step = mode == GLIDE ? Physics.glide(velocity, attitude, boostLeft > 0)
-                : Physics.travel(velocity, mode == GROUND, jump);
+                : Physics.travel(velocity, mode == GROUND, jump, input.start().jumpPower());
         if (mode == GROUND && !jump) return horizontal(step.move(), step.velocity(), "");
         if (jump) mode = AIR;
         Hit hit = terrain.motion(position, step.move(), height(), null);

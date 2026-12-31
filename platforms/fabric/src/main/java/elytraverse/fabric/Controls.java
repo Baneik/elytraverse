@@ -3,6 +3,7 @@ package elytraverse.fabric;
 import elytraverse.core.Physics;
 import elytraverse.core.Scenario;
 import elytraverse.core.Vec;
+import elytraverse.fabric.mixin.JumpPower;
 
 import static elytraverse.core.Scenario.Action.*;
 
@@ -30,6 +31,10 @@ final class Controls {
 
     static Physics.Look look(LocalPlayer p) {
         return new Physics.Look(p.getYRot(), p.getXRot());
+    }
+
+    static float jumpPower(LocalPlayer p) {
+        return ((JumpPower) p).elytraverse$jumpPower();
     }
 
     static int wings(LocalPlayer p) {

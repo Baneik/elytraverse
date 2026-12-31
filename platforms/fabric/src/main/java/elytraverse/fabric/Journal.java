@@ -621,6 +621,7 @@ final class Journal {
                         + s.look().yaw()
                         + " "
                         + s.look().pitch()
+                        + (s.jumpPower() == Physics.DEFAULT_JUMP_POWER ? "" : " " + s.jumpPower())
                         + "\n");
         b.append("gear " + g.durability() + " " + g.rockets() + " " + g.boostTicks() + "\n");
         b.append(

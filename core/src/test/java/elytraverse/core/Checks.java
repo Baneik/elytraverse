@@ -63,6 +63,17 @@ public final class Checks {
         }
         check(tick == 94 && cursor.queries() > tick, "branch accounting");
         report("takeoff.y", 0.41999998688697815, path.get(1).position().y());
+        String start = "start GROUND 0 0 0 0 0 0 0 0";
+        for (int level : new int[]{1, 2}) {
+            float power = .42f + .1f * level;
+            String boosted = turn.replace(start, start + " " + power);
+            var jump = expect(boosted + "\ncancel 2", CANCELLED, 2).get(1);
+            PhysicsChecks.near("boosted jump", power, jump.position().y());
+            PhysicsChecks.near("boosted velocity", (power - .08) * .98f, jump.velocity().y());
+        }
+        for (String invalidPower : List.of("NaN", "Infinity", "-1", "0", "129"))
+            invalid(turn.replace(start, start + " " + invalidPower));
+        invalid(turn.replace(start, "start GLIDE 0 0 0 0 0 0 0 0 0.52"));
         check(path.get(3).pending() && path.get(3).available() == 0, "request must reserve a rocket");
         check(!path.get(4).pending() && path.get(4).awaitingThrust(), "confirmation before impulse");
         boolean rounded = Physics.MODEL == Physics.Model.ROUNDED;

@@ -1669,7 +1669,7 @@ public final class Cruise {
             while (true) {
                 while (centers.isEmpty() && forward <= Launch.Exit.MAX_FORWARD) {
                     var arc = new Launch.Exit(delay, forward++, HORIZON, burn, 0);
-                    var scan = arc.scan(map, task.start().position());
+                    var scan = arc.scan(map, task.start());
                     steps += scan.steps();
                     if (steps > limit) return rejected("DEPARTURE_BUDGET", first, attempts);
                     if (scan.prefixBlocked()) {
