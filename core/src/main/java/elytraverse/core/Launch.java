@@ -60,7 +60,8 @@ final class Launch {
         var blocked = new ArrayList<Span>();
         int cells = 0;
         for (int i = 0; i < Planner.STRIDE; i++) {
-            var step = Physics.glide(velocity, level, i >= Plan.DELAY && i < Plan.DELAY + Plan.BURN);
+            var step = Physics.glide(velocity, level, i >= Plan.DELAY && i < Plan.DELAY + Plan.BURN,
+                    i + 2 <= start.slowFallingTicks());
             Vec move = step.move();
             cells += project(blocked, terrain, origin, y, move.y(), radius, radius + move.z());
             y += move.y();
@@ -84,8 +85,8 @@ final class Launch {
 
         // An early server impulse halves the descent speed just before entry.
         // Replace that half on the ignition tick, then fly the level segment.
-        private static double preserveDescent(Vec v) {
-            double descent = Physics.glide(v, new Look(0, 0), false).move().y();
+        private static double preserveDescent(Vec v, boolean slowFalling) {
+            double descent = Physics.glide(v, new Look(0, 0), false, slowFalling).move().y();
             return -toDegrees(asin(clamp(.5 * descent / .85, -1, 1)));
         }
 
@@ -111,9 +112,9 @@ final class Launch {
             return new Exit(delay, forward, impulses, ticks, bearing);
         }
 
-        private double pitch(int tick, int used, Vec velocity) {
+        private double pitch(int tick, int used, Vec velocity, boolean slowFalling) {
             if (tick < fire()) return 90;
-            if (delay == DROP && tick == fire()) return preserveDescent(velocity);
+            if (delay == DROP && tick == fire()) return preserveDescent(velocity, slowFalling);
             if (used >= forward) return -90;
             return delay == 0 ? 0 : LOW_PITCH;
         }
@@ -122,7 +123,7 @@ final class Launch {
             int tick = f.tick() + 1;
             int used = f.boostLeft() == 0 ? 0 : burn - f.boostLeft();
             if (tick == 1) return new Scenario.Control(1, GlidePath.look(bearing, 0), Set.of(JUMP));
-            var look = GlidePath.look(bearing, pitch(tick, used, f.velocity()));
+            var look = GlidePath.look(bearing, pitch(tick, used, f.velocity(), f.slowFallingTicks() > 0));
             if (tick == 2) return new Scenario.Control(1, look, delay == 0 ? Set.of(DEPLOY, IGNITE) : Set.of(DEPLOY));
             return new Scenario.Control(1, look, tick == fire() ? Set.of(IGNITE) : Set.of());
         }
@@ -148,7 +149,9 @@ final class Launch {
                 for (int lag = Plan.ACK; lag <= Plan.DELAY; lag++) {
                     int tick = fire() + lag + used;
                     if (tick < 2) continue;
-                    var step = Physics.glide(velocities[lag], new Look(0, pitch(tick, used, velocities[lag])), used >= 0);
+                    boolean slow = tick <= start.slowFallingTicks();
+                    var aim = new Look(0, pitch(tick, used, velocities[lag], slow));
+                    var step = Physics.glide(velocities[lag], aim, used >= 0, slow);
                     steps++;
                     Vec p = positions[lag], q = p.add(step.move());
                     project(blocked, terrain, origin, p.y(), step.move().y(), p.z(), q.z());

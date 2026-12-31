@@ -145,11 +145,11 @@ final class EntryFlight {
         if (result != Replay.Result.RUNNING && result != Replay.Result.SUCCESS) return null;
         Vec lead = null;
         if (state.lead != null) {
-            var probe = Physics.glide(state.lead, c.look(), true);
+            var probe = f.glide(state.lead, c.look(), true);
             if (world.checkLateral(f, probe.move()) != Replay.Result.RUNNING) return null;
             if (f.awaitingThrust() || f.boostLeft() > LONGEST - LEAD_TICKS) lead = probe.velocity();
         } else if (c.actions().contains(IGNITE)) {
-            lead = Physics.glide(f.velocity(), c.look(), true).velocity();
+            lead = f.glide(f.velocity(), c.look(), true).velocity();
         }
         var after = world.frame(result);
         if (after.impact() != null && after.impact().horizontal() >= Physics.MIN_SPEED) return null;

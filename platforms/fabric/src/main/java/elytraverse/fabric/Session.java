@@ -589,7 +589,8 @@ final class Session {
     }
 
     private Start glideState() {
-        return new Start(Mode.GLIDE, before.p(), before.v(), before.look());
+        return new Start(Mode.GLIDE, before.p(), before.v(), before.look(),
+                Physics.DEFAULT_JUMP_POWER, before.slowFallingTicks());
     }
 
     // Schedule the expensive check earlier at altitude. This threshold never
@@ -784,6 +785,10 @@ final class Session {
             stop("ACTIVE_EFFECT");
             return;
         }
+        if (!live && FlightEffects.slowFallingTicks(player) > 0) {
+            stop("SLOW_FALLING_STATIC");
+            return;
+        }
         if (!airborne && !stationary()) {
             stop("STAND_STILL");
             return;
@@ -830,6 +835,9 @@ final class Session {
 
     private Survey view(Target goal, int count, boolean glide, boolean live) {
         var wings = WingSupply.inspect(player);
+        int slow = FlightEffects.slowFallingTicks(player);
+        // The preview starts at departure, not at the beginning of the countdown.
+        if (!glide && automatic() && slow != Integer.MAX_VALUE) slow = max(0, slow - remainingDelay());
         return new Survey(
                 world,
                 new Start(
@@ -837,7 +845,7 @@ final class Session {
                         position(player),
                         glide ? velocity(player) : Vec.ZERO,
                         look(player),
-                        glide ? Physics.DEFAULT_JUMP_POWER : jumpPower(player)),
+                        glide ? Physics.DEFAULT_JUMP_POWER : jumpPower(player), slow),
                 goal,
                 new Gear(live ? wings.durability() : wings.launchLife(), count, 0),
                 count,
@@ -1177,9 +1185,15 @@ final class Session {
                 stop("JUMP_CHANGED");
                 return;
             }
+            int slow = FlightEffects.slowFallingTicks(player);
+            if (!airborne && prepared == null && slow != task.start().slowFallingTicks()) {
+                stop("SLOW_FALLING_STATIC");
+                return;
+            }
             if (!airborne && prepared != null) {
                 Preflight checked;
-                if (prepared.task().start().jumpPower() != jumpPower(player)) {
+                if (prepared.task().start().jumpPower() != jumpPower(player)
+                        || prepared.task().start().slowFallingTicks() != slow) {
                     survey = view(survey.target, survey.count, false, true);
                     checked = Preflight.plan(survey, survey.freeze().withTarget(prepared.landing()),
                             levels, survey.cycleFloor, prepared.pilot().suggestions());
@@ -1225,6 +1239,15 @@ final class Session {
         if (unavailable() || (current().mode() != Mode.LANDING && wings(player) < 2)) {
             stop("PLAYER_CHANGED");
             return;
+        }
+        int remaining = FlightEffects.slowFallingTicks(player);
+        if (current().mode() != Mode.LANDING && current().slowFallingTicks() != remaining) {
+            if (cruise == null || diversion != null || !cruise.updateSlowFalling(remaining)) {
+                stop("SLOW_FALLING_CHANGED");
+                return;
+            }
+            log.slowFalling(remaining);
+            log.event("slowFalling", "tick", current().tick() + 1, "remaining", remaining);
         }
         // The server can clear the gliding pose between ticks after contact.
         // Accept only that one-way transition on the already verified support.
@@ -1308,7 +1331,7 @@ final class Session {
                 if (!actual.grounded()) return "NO_CONTACT";
                 var impact =
                         before.gliding() || cmd.actions().contains(Action.DEPLOY)
-                                ? Physics.glide(before.v(), actual.look(), false).move()
+                                ? Physics.glide(before.v(), actual.look(), false, before.slowFallingTicks() > 0).move()
                                 : before.v();
                 if (impact.horizontal() > task.limits().horizontal()
                         || -impact.y() > task.limits().descent()) return "HARD_LANDING";
@@ -1545,6 +1568,8 @@ final class Session {
             case "INVALID AREA_LIMIT", "INVALID OCCUPANCY_LIMIT" -> tr("reason.area_limit");
             case "GEAR_CHANGED", "ROCKET_CHANGED" -> tr("reason.gear_changed");
             case "PLAYER_CHANGED" -> tr("reason.player_changed");
+            case "SLOW_FALLING_STATIC" -> tr("reason.slow_falling_static");
+            case "SLOW_FALLING_CHANGED" -> tr("reason.slow_falling_changed");
             case "JUMP_CHANGED" -> tr("reason.jump_changed");
             case "ACTIVE_EFFECT" -> tr("reason.active_effect", FlightEffects.blockers(player));
             case "DEPLOY_REJECTED" -> tr("reason.deploy_rejected");

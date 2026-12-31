@@ -69,7 +69,7 @@ public final class Endurance {
             return true;
         }
         if (phase == Phase.CLIMB && !atApex(f)) return true;
-        var profile = next(f.velocity(), p.y(), GlidePath.look(bearing(p), -20).yaw(), floor, roof);
+        var profile = next(f.velocity(), p.y(), GlidePath.look(bearing(p), -20).yaw(), floor, roof, f.slowFallingTicks());
         // Spend another rocket only when there is still room to climb.
         if (profile == null) return phase == Phase.CLIMB && p.y() < floor + HEADROOM
                 && floor + HEADROOM < roof;
@@ -137,6 +137,10 @@ public final class Endurance {
     }
 
     public static Profile predict(List<Control> path, Vec velocity) {
+        return predict(path, velocity, 0);
+    }
+
+    static Profile predict(List<Control> path, Vec velocity, int slowFallingTicks) {
         int ticks = 0;
         double low = 0, high = 0;
         var offset = Vec.ZERO;
@@ -144,7 +148,7 @@ public final class Endurance {
             if (!c.actions().isEmpty()) throw new IllegalArgumentException("expected coasting");
             var attitude = Physics.prepare(c.look());
             for (int i = 0; i < c.ticks(); i++) {
-                var step = Physics.glide(velocity, attitude, false);
+                var step = Physics.glide(velocity, attitude, false, ticks < slowFallingTicks);
                 velocity = step.velocity();
                 offset = offset.add(step.move());
                 low = min(low, offset.y());
@@ -159,9 +163,13 @@ public final class Endurance {
     // Correct roughly half the altitude error each time. A safe boundary height
     // alone does not imply clearance at the delayed bottom or peak of the arc.
     public static Profile next(Vec velocity, double feet, double yaw, double floor, double roof) {
+        return next(velocity, feet, yaw, floor, roof, 0);
+    }
+
+    private static Profile next(Vec velocity, double feet, double yaw, double floor, double roof, int slowFallingTicks) {
         if (!(floor <= feet && feet + Terrain.GLIDING <= roof)) return null;
         int dive = (int) clamp(round(NEUTRAL + 2 * (feet - floor - HEADROOM)), MIN_DIVE, MAX_DIVE);
-        var p = predict(cycle(yaw, dive), velocity);
+        var p = predict(cycle(yaw, dive), velocity, slowFallingTicks);
         return feet + p.low >= floor && feet + p.high + Terrain.GLIDING <= roof ? p : null;
     }
 }

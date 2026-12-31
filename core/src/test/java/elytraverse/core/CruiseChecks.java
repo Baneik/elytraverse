@@ -627,7 +627,62 @@ final class CruiseChecks {
         if (burn == 27 || burn == 28) require(powered >= 12, label + " missing powered approach");
     }
 
+    private static void slowFalling(int distance, int duration, Map<Integer, Integer> updates) {
+        var base = task(distance, 8);
+        var from = base.start();
+        var start = new Start(Mode.GROUND, from.position(), Vec.ZERO, from.look(), .62f, duration);
+        var input = new Scenario(base.known(), start, base.gear(), base.target(), base.limits(),
+                2, List.of(), Map.of(), Set.of(), Map.of(), Set.of());
+        var terrain = new Terrain(input.known(), c -> c.y() != 63 ? Block.AIR
+                : c.x() == 0 && c.z() == distance ? GOAL : WALL);
+        var pilot = new Cruise(input, terrain, 1);
+        var real = new Replay(input, terrain);
+        var state = real.initial();
+        int fire = -100;
+        while (state.result() == Replay.Result.RUNNING) {
+            int tick = state.tick() + 1;
+            var remaining = updates.get(tick);
+            if (remaining != null) {
+                require(pilot.updateSlowFalling(remaining), "slow falling update " + tick);
+                real.slowFalling(remaining);
+            }
+            var d = pilot.decideLive(false, false);
+            require(d.command() != null, "slow falling " + d.status() + " at " + tick);
+            var command = d.command();
+            if (command.actions().contains(Action.IGNITE)) fire = tick;
+            state = real.frame(real.step(command.look(), command.actions(),
+                    tick == fire + Plan.ACK, tick == fire + Plan.DELAY ? 31 : 0));
+            var predicted = pilot.observeLive(state.velocity());
+            require(state.position().equals(predicted.position()) && state.velocity().equals(predicted.velocity())
+                    && state.slowFallingTicks() == predicted.slowFallingTicks(), "effect drift at " + tick);
+        }
+        require(state.result() == Replay.Result.SUCCESS && state.tick() < 800, "slow falling arrival " + state);
+    }
+
+    // A pad underneath a two-block overhang needs a turn outside the roof.
+    private static void slowCoveredLanding() {
+        var task = Scenario.parseTask("""
+                flight 1
+                known -40 0 -40 40 120 40
+                start GLIDE 0.4 79 0.35 0 -0.39 0 0 90
+                slow_falling 1200
+                gear 300 0 0
+                target pad 0.5 64 0.5 0.6 0
+                limits 256 0 0.35 0.2
+                """);
+        var map = new Terrain(task.known());
+        map.fill(0, new Box(new Cell(-3, 63, -3), new Cell(3, 63, 3)), GOAL);
+        map.fill(0, new Box(new Cell(-1, 66, -1), new Cell(2, 67, 2)), WALL);
+        var approach = Reachability.covered(task, 4032, map);
+        require(approach.path() != null && approach.cost() <= 4032, "covered slow falling approach");
+        var landing = new Replay(Plan.schedule(task, approach.path()), map).execute(f -> {});
+        require(landing.result() == Replay.Result.SUCCESS && landing.requested() == 0, "covered touchdown");
+    }
+
     static void main() {
+        slowCoveredLanding();
+        slowFalling(100, 0, Map.of(8, 80, 40, 105, 76, 0));
+        slowFalling(320, Integer.MAX_VALUE, Map.of());
         steering();
         delayedImpulse();
         lateRemoval();

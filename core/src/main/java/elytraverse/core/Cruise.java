@@ -238,6 +238,24 @@ public final class Cruise {
         return frame;
     }
 
+    // Effect packets can arrive before or after the predicted expiry. Retain the
+    // motion and rocket clock, but never reuse a landing or a forecast across it.
+    public boolean updateSlowFalling(int remaining) {
+        if (frame.slowFallingTicks() == remaining) return true;
+        if (frame.mode() != Mode.GLIDE && frame.mode() != Mode.AIR
+                || entry != null || phase() == Endurance.Phase.CYCLE || recovering) return false;
+        current.world.slowFalling(remaining);
+        frame = current.world.frame(frame.result());
+        var next = new Next(current.world, frame, current.lead);
+        next.pushedLead = current.pushedLead;
+        current = next;
+        nominal = alternative = null;
+        arrival = List.of();
+        burnGuide = null;
+        nextCurve = nextApproach = nextForecast = 0;
+        return true;
+    }
+
     public int ignitionHoldUntil() {
         return ignitionHoldUntil;
     }
@@ -618,6 +636,11 @@ public final class Cruise {
             double base = y - max(0, y - g.y()) * (1 - remaining);
             height = max(height, base + min(32, d * .24));
         }
+        // On open, level or uphill departures a long reduced-gravity glide needs
+        // less extra height. Keep terrain guidance and all clearance tests intact.
+        if (!covered && maze == null && profile == Relief.CLEAR && f.slowFallingTicks() > d + 60
+                && task.start().mode() == Mode.GROUND && task.start().position().y() <= g.y() + 8)
+            height = max(g.y() + 8, height - DESCENT_RESERVE);
         height = min(ceiling, min(task.known().max().y() - CEILING_MARGIN, height));
         boolean deploy = f.mode() == Mode.AIR;
         boolean busy = f.awaitingThrust() || f.boostLeft() > 0;
@@ -731,6 +754,10 @@ public final class Cruise {
             pitch = -9;
         } else if (h > 10 + .17 * d && d > 10) {
             pitch = 45;
+        } else if (f.slowFallingTicks() > 0 && s < Physics.MIN_SPEED && h > 5 && d <= APPROACH_RADIUS) {
+            // At level pitch, reduced gravity never clears the velocity trim from rest.
+            // Build descent speed before asking the landing solver to steer again.
+            pitch = 90;
         } else if (d < .16 && s < .025 && h > 18 && Guidance.energy(p, v, g) > DESCENT_RESERVE) {
             // Reserve height for the excess sink that persists after leveling off.
             pitch = 90;
@@ -755,8 +782,8 @@ public final class Cruise {
         // than the remaining speed supplies. Compare both unpowered moves.
         // The chosen look must still pass the normal powered clearance checks.
         if (lateTicks > 0 && f == frame && alternative == 0 && pitch != 0
-                && Physics.glide(v, look(yaw, 0), false).move().y()
-                        > Physics.glide(v, look(yaw, pitch), false).move().y()) pitch = 0;
+                && f.glide(v, look(yaw, 0), false).move().y()
+                        > f.glide(v, look(yaw, pitch), false).move().y()) pitch = 0;
         if (alternative == RECOVER) {
             // Lift for one tick, then level under thrust. A missing impulse
             // is visible only on the following tick, even on the first move.
@@ -864,19 +891,19 @@ public final class Cruise {
         Vec pushed = null;
         if (result == Replay.Result.RUNNING && !sim.landed()) {
             if (state.lead != null) {
-                var probe = Physics.glide(state.lead, c.look(), true);
+                var probe = state.frame.glide(state.lead, c.look(), true);
                 result = sim.checkLateral(state.frame, probe.move());
                 if (state.frame.awaitingThrust() || state.frame.boostLeft() >
                         minimumBurn(state.frame.requested() - 1) + BURN_SPREAD - CLEARANCE_TICKS)
                     lead = probe.velocity();
                 if (result == Replay.Result.RUNNING && state.pushedLead != null) {
                     // The push may also have reached the server before the client impulse.
-                    var shifted = Physics.glide(state.pushedLead, c.look(), true);
+                    var shifted = state.frame.glide(state.pushedLead, c.look(), true);
                     result = sim.checkLateral(state.frame, shifted.move());
                     if (lead != null) pushed = shifted.velocity();
                 }
             } else if (c.actions().contains(IGNITE)) {
-                lead = Physics.glide(state.frame.velocity(), c.look(), true).velocity();
+                lead = state.frame.glide(state.frame.velocity(), c.look(), true).velocity();
             }
         }
         var next = new Next(sim, sim.frame(result), lead);
@@ -892,7 +919,7 @@ public final class Cruise {
         var l = task.limits();
         return new Scenario(
                 task.known(),
-                new Start(Mode.GLIDE, from.position(), from.velocity(), from.look()),
+                from.glideStart(),
                 new Gear(task.gear().durability(), rockets, 0),
                 task.target(),
                 new Limits(min(ticks, l.ticks() - from.tick()), rockets, l.horizontal(), l.descent()),
@@ -937,12 +964,18 @@ public final class Cruise {
         if (!close && !curve) return;
         var local = approachTask(frame);
         int budget = !early ? FINAL_BUDGET : roof ? 5632 : 3072;
-        if (curve) {
+        // Slow Falling caps an unpowered vertical dive near .49 blocks/tick.
+        // Space out optional fits with five blocks to spare. Still check each issued move.
+        int interval = frame.slowFallingTicks() >= 60 && !roof && h > 5 && frame.velocity().y() >= -.5 ? 9 : 3;
+        boolean around = roof && close && frame.slowFallingTicks() > 0
+                && frame.velocity().horizontal() < Physics.MIN_SPEED;
+        if (curve || around) {
             // A vertical dive tends to 3.92 blocks/tick. Space out failed
             // fits over excess height, keeping the close approach available.
-            nextCurve = frame.tick() + (wholeRoute ? max(3, (int) ((h - 20) / 4)) : 3);
+            nextCurve = frame.tick() + (wholeRoute ? max(interval, (int) ((h - 20) / 4)) : interval);
             var result =
-                    Reachability.smooth(local, close ? budget - FINAL_BUDGET : budget, map);
+                    around ? Reachability.covered(local, budget - FINAL_BUDGET, map)
+                            : Reachability.smooth(local, close ? budget - FINAL_BUDGET : budget, map);
             steps += result.cost();
             if (result.path() != null) {
                 arrival = Plan.expand(result.path());
@@ -951,7 +984,7 @@ public final class Cruise {
             }
         }
         if (!close) return;
-        if (early) nextApproach = frame.tick() + 3;
+        if (early) nextApproach = frame.tick() + interval;
         var r = Reachability.close(local, budget - steps, map, early);
         steps += r.cost();
         if (r.path() != null) {
@@ -2599,6 +2632,12 @@ public final class Cruise {
         boolean reserve = covered && remainingRockets(frame) == 1;
         boolean last = ignite && reserve;
         // Keep the verified escape command if no alternate can be proven.
+        if (ignite && frame.slowFallingTicks() > 0 && loops != null
+                && loops.stalledAbove(frame, task.target()) && Corridor.roof(map, task.target().center()) > 0) {
+            // Try a verified alternate before spending another rocket above the same obstruction.
+            seekAlternate = true;
+            return d;
+        }
         if (ignite && !last && strandedAtExit(d.command())) seekAlternate = true;
         if (ignite && !reserve && !seekAlternate && !extending && !layered && maze == null
                 && corridor != null && corridor.landing() && frame.tick() >= retryAfter && loops != null
@@ -3476,13 +3515,13 @@ public final class Cruise {
         if (!triedPush && frame.requested() == 1 && frame.thrust() && frame.mode() == Mode.GLIDE) {
             if (before.awaitingThrust()) {
                 // A late or ambiguous onset gives no reliable remaining lifetime.
-                var coast = Physics.glide(before.velocity(), frame.look(), false).velocity();
+                var coast = before.glide(before.velocity(), frame.look(), false).velocity();
                 clearOnset = lag == 0 && Guidance.dist(velocity, frame.velocity()) <= Guidance.NOISE
                         && Guidance.dist(coast, frame.velocity()) > 2 * Guidance.NOISE;
             } else if (clearOnset && before.thrust() && frame.boostLeft() >= BURN_SPREAD
                     && Guidance.dist(velocity, frame.velocity()) > Guidance.NOISE) {
                 livePush = velocity;
-                pushCoast = Physics.glide(before.velocity(), frame.look(), false).velocity();
+                pushCoast = before.glide(before.velocity(), frame.look(), false).velocity();
             }
         }
         if (canExtendBurn(frame) && Guidance.dist(velocity, frame.velocity()) < 1e-6) allowLastImpulse();

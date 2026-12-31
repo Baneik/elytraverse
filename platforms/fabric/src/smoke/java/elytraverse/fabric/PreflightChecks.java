@@ -49,20 +49,22 @@ final class PreflightChecks {
             for (var effect : List.of(MobEffects.NIGHT_VISION, MobEffects.HASTE, MobEffects.RESISTANCE,
                     MobEffects.FIRE_RESISTANCE, MobEffects.STRENGTH, MobEffects.REGENERATION,
                     MobEffects.WATER_BREATHING, MobEffects.INVISIBILITY, MobEffects.SPEED, MobEffects.SLOWNESS,
-                    MobEffects.SLOW_FALLING))
-                p.addEffect(new MobEffectInstance(effect, 1200));
+                    MobEffects.WITHER))
+                p.addEffect(new MobEffectInstance(effect, 1199));
             p.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
             p.getInventory().setItem(9, new ItemStack(Items.ELYTRA));
             p.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.FIREWORK_ROCKET));
         });
         world.getConnection().waitForClientboundPackets();
         ctx.waitFor(mc -> mc.player.onGround() && mc.player.getY() == 190
-                && mc.player.getActiveEffects().size() == 11 && mc.player.hasEffect(MobEffects.SLOW_FALLING)
+                && mc.player.getActiveEffects().size() == 11 && mc.player.hasEffect(MobEffects.WITHER)
                 && mc.player.getInventory().getItem(9).is(Items.ELYTRA)
                 && mc.level.getBlockState(new BlockPos(X, 317, 100)).is(Blocks.STONE), 300);
         ctx.runOnClient(PreflightChecks::bounds);
         countdown(ctx, world);
         jumpBoost(ctx, world);
+        slowFalling(ctx, world, 80);
+        slowFalling(ctx, world, 1200);
         glide(ctx, world);
         world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().getFirst().removeAllEffects());
         ctx.waitFor(mc -> mc.player.getActiveEffects().isEmpty(), 40);
@@ -102,12 +104,12 @@ final class PreflightChecks {
         ctx.runOnClient(mc -> {
             depart(mc, place);
             if (!"ACTIVE_EFFECT".equals(lastResult) || active != null || !mc.player.onGround()
-                    || !FlightEffects.blockers(mc.player).equals(MobEffects.SLOW_FALLING.value().getDisplayName().getString()))
-                throw new AssertionError("expected only slow falling to prevent launch " + lastResult);
+                    || !FlightEffects.blockers(mc.player).equals(MobEffects.WITHER.value().getDisplayName().getString()))
+                throw new AssertionError("expected only Wither to prevent launch " + lastResult);
         });
         world.getServer().runOnServer(server ->
-                server.getPlayerList().getPlayers().getFirst().removeEffect(MobEffects.SLOW_FALLING));
-        ctx.waitFor(mc -> !mc.player.hasEffect(MobEffects.SLOW_FALLING) && mc.player.getActiveEffects().size() == 10, 40);
+                server.getPlayerList().getPlayers().getFirst().removeEffect(MobEffects.WITHER));
+        ctx.waitFor(mc -> !mc.player.hasEffect(MobEffects.WITHER) && mc.player.getActiveEffects().size() == 10, 40);
         preview(ctx, place);
         System.out.println("PREFLIGHT ACTIVE_EFFECT VERIFIED");
         // The new overhang leaves a legal jump but the detour exceeds one rocket.
@@ -185,23 +187,69 @@ final class PreflightChecks {
         world.getServer().runOnServer(server ->
                 server.getPlayerList().getPlayers().getFirst().removeEffect(MobEffects.JUMP_BOOST));
         ctx.waitFor(mc -> !mc.player.hasEffect(MobEffects.JUMP_BOOST), 40);
-        ctx.waitFor(mc -> lastResult != null, 450);
+        var start = arrival(ctx);
+        if (start.jumpPower() != .42f + .2f) throw new AssertionError("lost jump power");
+        System.out.println("PREFLIGHT JUMP_BOOST VERIFIED");
+    }
+
+    private static void slowFalling(ClientGameTestContext ctx, TestSingleplayerContext world, int duration) {
+        world.getServer().runOnServer(server -> {
+            var p = server.getPlayerList().getPlayers().getFirst();
+            p.teleportTo(X + .5, 190, .5);
+            p.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.FIREWORK_ROCKET));
+            p.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING, duration));
+        });
+        world.getConnection().waitForClientboundPackets();
+        ctx.waitFor(mc -> mc.player.onGround() && mc.player.getZ() == .5
+                && mc.player.hasEffect(MobEffects.SLOW_FALLING)
+                && mc.player.getMainHandItem().is(Items.FIREWORK_ROCKET), 100);
+        preview(ctx, new Place("Slow Falling", X, 190, 100, 0, null));
+        // Shorten the countdown after preflight so the expiry must move with it.
+        ctx.runOnClient(mc -> active.launchAt = mc.player.tickCount + 3);
+        boolean expires = duration == 80;
+        if (!expires) {
+            // Refresh while a rocket is burning. Replanning must preserve its remaining thrust.
+            ctx.waitFor(mc -> lastResult != null || mc.player.getZ() > 6, 80);
+            world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().getFirst()
+                    .addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING, 1600)));
+            ctx.waitFor(mc -> FlightEffects.slowFallingTicks(mc.player) > duration, 30);
+        }
+        var start = arrival(ctx);
+        ctx.runOnClient(mc -> {
+            if (start.slowFallingTicks() < duration - 30 || start.slowFallingTicks() >= duration
+                    || mc.player.hasEffect(MobEffects.SLOW_FALLING) == expires)
+                throw new AssertionError("stale slow falling duration " + start);
+        });
+        if (!expires) {
+            world.getServer().runOnServer(server ->
+                    server.getPlayerList().getPlayers().getFirst().removeEffect(MobEffects.SLOW_FALLING));
+            ctx.waitFor(mc -> !mc.player.hasEffect(MobEffects.SLOW_FALLING), 40);
+        }
+        System.out.println("PREFLIGHT SLOW_FALLING VERIFIED " + duration);
+    }
+
+    private static Scenario.Start arrival(ClientGameTestContext ctx) {
+        ctx.waitFor(mc -> lastResult != null, 550);
         var dir = ctx.computeOnClient(mc -> {
             if (!"SUCCESS".equals(lastResult) || !mc.player.onGround())
-                throw new AssertionError("boosted arrival " + lastResult);
+                throw new AssertionError("effect arrival " + lastResult);
             return lastDirectory;
         });
         ctx.waitFor(mc -> Files.exists(dir.resolve("summary.json")), 80);
         try {
             var view = Scenario.parseTask(Files.readString(dir.resolve("departure.view")));
             String text = Files.readString(dir.resolve("selected.flight"));
-            if (view.start().jumpPower() != .42f + .2f || !view.start().equals(Scenario.parse(text).start())
-                    || CruiseAudit.check(text, 1).result() != Replay.Result.SUCCESS)
-                throw new AssertionError("boosted departure did not replay");
+            var recorded = Scenario.parse(text);
+            if (view.start().slowFallingTicks() > 1000 && recorded.slowFallingUpdates().isEmpty())
+                throw new AssertionError("lost mid-flight renewal");
+            if (!view.start().equals(recorded.start())
+                    || CruiseAudit.check(text, 1).result() != Replay.Result.SUCCESS
+                    || Replay.run(recorded, frame -> {}).result() != Replay.Result.SUCCESS)
+                throw new AssertionError("departure did not replay");
+            return view.start();
         } catch (IOException ex) {
             throw new AssertionError(ex);
         }
-        System.out.println("PREFLIGHT JUMP_BOOST VERIFIED");
     }
 
     private static void wall(TestSingleplayerContext world, boolean closed) {

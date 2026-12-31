@@ -49,6 +49,14 @@ public final class PhysicsChecks {
         var coast = Physics.glide(Vec.ZERO, level, false);
         report("coast.dy", -0.018 * 0.98f, coast.move().y());
         report("coast.dz", 0.0018 * 0.99f, coast.move().z());
+        var slow = Physics.glide(Vec.ZERO, level, false, true);
+        near("reduced gravity", -.00225 * .98f, slow.move().y());
+        near("slow falling after vertical trim", slow.move().y(),
+                Physics.glide(new Vec(0, .002, 0), level, true, true).move().y());
+        near("ordinary gravity on ascent", Physics.glide(jump.velocity(), level, false).move().y(),
+                Physics.glide(jump.velocity(), level, false, true).move().y());
+        near("slow free fall", -.01 * .98f,
+                Physics.travel(Vec.ZERO, false, false, Physics.DEFAULT_JUMP_POWER, true).velocity().y());
         var reverse = Physics.glide(new Vec(0, 0, 1), new Look(180, 0), false);
         report("reverse.dz", 0.7982 * 0.99f, reverse.move().z());
         var powered = Physics.glide(Vec.ZERO, level, true);

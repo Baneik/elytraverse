@@ -236,6 +236,8 @@
   "elytraverse.reason.area_limit": "Terrain snapshot too large. Shorten the trip.",
   "elytraverse.reason.gear_changed": "Equipment or available rockets changed.",
   "elytraverse.reason.player_changed": "Player state or Elytra durability no longer meets flight requirements.",
+  "elytraverse.reason.slow_falling_static": "Use rolling flight with Slow Falling. Static previews cannot verify an expiring effect.",
+  "elytraverse.reason.slow_falling_changed": "Slow Falling changed unexpectedly. Take control and choose a new route.",
   "elytraverse.reason.jump_changed": "Jump strength changed. Choose a destination again to recalculate takeoff.",
   "elytraverse.reason.active_effect": "Wait for %s to wear off before choosing a destination again.",
   "elytraverse.reason.deploy_rejected": "Could not deploy Elytra.",

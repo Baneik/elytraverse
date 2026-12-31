@@ -13,7 +13,7 @@ final class FlightLoopsChecks {
 
     private static Replay.Frame glide(int tick, Vec p, Vec v, int used) {
         return new Replay.Frame(tick, 0, Mode.GLIDE, p, v, FIRE.look(), used, 8 - used,
-                false, false, 0, false, -1, null, null, 0, null, Replay.Result.RUNNING);
+                false, false, 0, false, -1, null, null, 0, null, Replay.Result.RUNNING, 0);
     }
 
     private static FlightLoops lap(int end, double radius, Vec velocity, int gap, boolean fire) {
@@ -33,6 +33,20 @@ final class FlightLoopsChecks {
     }
 
     static void check() {
+        var pad = new Target("pad", START.withY(64), .6, 0);
+        var above = new FlightLoops();
+        int used = 0;
+        for (int t = 0; t < 120; t++) {
+            var before = glide(t, START, Vec.ZERO, used);
+            if (t == 30 || t == 70) used++;
+            above.observe(before, glide(t + 1, START, Vec.ZERO, used), null);
+            if (t == 60 && above.stalledAbove(glide(t + 1, START, Vec.ZERO, used), pad))
+                throw new AssertionError("first attempt over pad");
+        }
+        if (!above.stalledAbove(glide(120, START, Vec.ZERO, used), pad)
+                || above.stalledAbove(glide(120, START.withY(72), Vec.ZERO, used), pad)
+                || above.stalledAbove(glide(120, AIM, Vec.ZERO, used), pad))
+            throw new AssertionError("missed descent progress");
         var memory = lap(100, 12, SPEED, -1, true);
         var back = glide(100, START, SPEED, 1);
         var coast = new Control(1, FIRE.look(), Set.of());

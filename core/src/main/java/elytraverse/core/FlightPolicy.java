@@ -51,6 +51,8 @@ public final class FlightPolicy {
                                     0,
                                     Plan.expand(r.plan().controls())));
         }
+        // The static policy merges branches at different times under constant gravity.
+        if (task.start().slowFallingTicks() > 0) return new Report("SLOW_FALLING", 0, null);
         var solver = new Guidance(task, world, count, level, budget);
         var status = solver.solve();
         return new Report(

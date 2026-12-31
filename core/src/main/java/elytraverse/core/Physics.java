@@ -69,10 +69,18 @@ public final class Physics {
     }
 
     static Step travel(Vec velocity, boolean grounded, boolean jump, float jumpPower) {
+        return travel(velocity, grounded, jump, jumpPower, false);
+    }
+
+    private static double gravity(double vertical, boolean slowFalling) {
+        return slowFalling && vertical <= 0 ? .01 : .08;
+    }
+
+    static Step travel(Vec velocity, boolean grounded, boolean jump, float jumpPower, boolean slowFalling) {
         Vec v = trim(velocity);
         Vec move = jump ? v.withY(jumpPower) : grounded ? v.withY(0) : v;
         double drag = grounded ? 0.91f * 0.6f : 0.91f;
-        double vertical = grounded && !jump ? 0 : (move.y() - 0.08) * 0.98f;
+        double vertical = grounded && !jump ? 0 : (move.y() - gravity(move.y(), slowFalling)) * 0.98f;
         return new Step(move, new Vec(move.x() * drag, vertical, move.z() * drag));
     }
 
@@ -92,12 +100,20 @@ public final class Physics {
     }
 
     public static Step glide(Vec velocity, Look look, boolean thrust) {
-        return glide(velocity, prepare(look), thrust);
+        return glide(velocity, look, thrust, false);
+    }
+
+    public static Step glide(Vec velocity, Look look, boolean thrust, boolean slowFalling) {
+        return glide(velocity, prepare(look), thrust, slowFalling);
     }
 
     static Step glide(Vec velocity, Attitude attitude, boolean thrust) {
+        return glide(velocity, attitude, thrust, false);
+    }
+
+    static Step glide(Vec velocity, Attitude attitude, boolean thrust, boolean slowFalling) {
         Vec v = trim(velocity);
-        double fall = v.y() - 0.08 * (1 - 0.75 * attitude.lift);
+        double fall = v.y() - gravity(v.y(), slowFalling) * (1 - 0.75 * attitude.lift);
         Vec horizontal = v.withY(0);
         if (attitude.heading != null) {
             double speed = v.horizontal();
@@ -120,9 +136,13 @@ public final class Physics {
 
     /** Flat ordinary ground. Tick 0 is the first contact, before any pose delay. */
     public static Step slide(Vec velocity, Look look, int ticksAfterTouch, int glideTicks) {
+        return slide(velocity, look, ticksAfterTouch, glideTicks, false);
+    }
+
+    static Step slide(Vec velocity, Look look, int ticksAfterTouch, int glideTicks, boolean slowFalling) {
         int upright = ticksAfterTouch - glideTicks;
         if (upright <= 0) {
-            return glide(velocity, look, false);
+            return glide(velocity, look, false, slowFalling);
         }
         // The first upright movement clears the client ground flag for one tick.
         return travel(velocity.withY(0), upright != 2, false);

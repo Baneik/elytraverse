@@ -236,6 +236,8 @@
   "elytraverse.reason.area_limit": "超过静态快照范围，请缩短距离",
   "elytraverse.reason.gear_changed": "装备或可用烟花已变化",
   "elytraverse.reason.player_changed": "角色状态或鞘翅耐久不满足试飞条件",
+  "elytraverse.reason.slow_falling_static": "缓降期间请使用滚动规划，固定预览无法核验效果到期后的航线。",
+  "elytraverse.reason.slow_falling_changed": "缓降效果提前消失、延长或在途中生效，原航线已失效。请手动接管。",
   "elytraverse.reason.jump_changed": "起跳力度已改变，请重新选点以复核起飞路线。",
   "elytraverse.reason.active_effect": "%s 会阻止自动飞行，请等效果结束后再选点。",
   "elytraverse.reason.deploy_rejected": "未能展开鞘翅",

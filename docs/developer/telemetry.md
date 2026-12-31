@@ -30,6 +30,7 @@
 
 - 静态模式仍受 320 格水平距离、600 万格快照、100 万非空格限制。`INVALID UNLOADED_CHUNK`、`BLOCK_CHANGED`、`CHUNK_CHANGED` 表示静态快照不完整或失效。
 - `POSITION_DRIFT`、`VELOCITY_DRIFT` 等表示观测与模型不一致。当前逐拍位置误差阈值为 0.002 格，着陆前速度误差阈值为 0.01 格/Tick。受伤、意外碰撞或玩家状态改变时停止。
+- 缓降在航段开始时以 `slow_falling` 记录剩余刻数。服务器通知与本地倒计时不一致时，详细日志的 `slowFalling` 事件和回放的 `slow_update` 记录调整后的剩余刻数。每个航段独立计时。
 - 地面起飞时，如果实际起跳速度与普通起跳不同，任务与回放的 `start` 行会在俯仰角后追加 `jumpPower`。旧记录按默认起跳速度回放，详见[输入格式](../../research/notes/replay.md#输入格式)。
 - `velocityDrift` 保留原始速度差和附近实体信息，不能单凭该事件断定有实体推挤。若自动飞行尝试了[水平推挤恢复](../architecture/navigation.md)，`pushRecovery` 记录 `tick`、`accepted`、`work` 和 `nanos`。仅在验证通过后用实测状态继续飞行，详细回放会写入一条 `push`。若随后备降，该记录归入原航段的 `partial.flight`。恢复未通过时仍以 `VELOCITY_DRIFT` 停止。
 

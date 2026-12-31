@@ -345,6 +345,17 @@ final class GlidePath {
 
         boolean possible() { return one != null && two != null; }
 
+        // At a covered pad, first choose the outward direction, then turn back
+        // toward the center. The endpoint can use the verified landing radius.
+        double imbalance() { return one.length - two.length; }
+
+        Angles turnBack(Vec goal, double outward, double tolerance) {
+            double x = goal.x() - sin(outward) * one.length;
+            double z = goal.z() - cos(outward) * one.length;
+            if (abs(hypot(x, z) - two.length) > tolerance) return null;
+            return new Angles(outward, atan2(x, z));
+        }
+
         Angles fit(Vec offset, int side) {
             return orient(one, two, offset.horizontal(), bearing(offset), side);
         }
@@ -356,7 +367,7 @@ final class GlidePath {
 
         // At rest the heading is free. Tabulate both legs once along +Z, then
         // rotate their samples to cheaply probe previous collision times.
-        Vec[] samples(int first, double y, double vy) {
+        Vec[] samples(int first, double y, double vy, int slowFallingTicks) {
             var path = new ArrayList<Control>();
             one.append(path, 0);
             two.append(path, 0);
@@ -368,7 +379,7 @@ final class GlidePath {
                 var aim = prepare(c.look());
                 for (int t = 0; t < c.ticks(); t++) {
                     if (i == split) v = new Vec(0, v.y(), 0);
-                    v = glide(v, aim, false).move();
+                    v = glide(v, aim, false, i < slowFallingTicks).move();
                     points[i + 1] = points[i].add(v);
                     i++;
                 }

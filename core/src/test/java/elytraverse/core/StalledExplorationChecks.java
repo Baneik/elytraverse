@@ -35,7 +35,7 @@ final class StalledExplorationChecks {
 
     private static Replay.Frame glide(int tick, int rockets, Vec p) {
         return new Replay.Frame(tick, 0, Mode.GLIDE, p, Vec.ZERO, new Physics.Look(0, 0), rockets,
-                8 - rockets, false, false, 0, false, -1, null, null, 0, null, Replay.Result.RUNNING);
+                8 - rockets, false, false, 0, false, -1, null, null, 0, null, Replay.Result.RUNNING, 0);
     }
 
     private static void guards() {

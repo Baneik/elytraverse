@@ -155,6 +155,11 @@ public final class CruiseAudit {
             int tick = real.tick() + 1;
             if (heights != null) heights.tick = tick == 1 ? 0 : tick;
             reveal(input, tick, cells);
+            var slow = input.slowFallingUpdates().get(tick);
+            if (slow != null) {
+                if (!pilot.updateSlowFalling(slow)) throw new IllegalStateException("invalid slow update at " + tick);
+                simulation.slowFalling(slow);
+            }
             var incoming = updates.get(tick);
             if (incoming != null) pilot.offerPassages(incoming);
             var choice = pilot.decideLive(false, Diversion.recordedAlternate(task));

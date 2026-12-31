@@ -156,10 +156,35 @@ public final class Checks {
         PhysicsChecks.near("rotated landing", -path.getLast().position().z(), other.getLast().position().x());
     }
 
+    private static void slowFalling() {
+        String input = """
+                flight 1
+                known -10 0 -10 10 25 20
+                start GLIDE 0 12 0 0 0 0 0 0
+                gear 100 0 0
+                target pad 0 1 10 1 0
+                limits 80 0 0.35 0.2
+                control 4 0 0
+                """;
+        var path = expect(input + "slow_falling 2\nslow_update 4 10", INPUT_END, 4);
+        check(path.get(1).slowFallingTicks() == 1 && path.get(2).slowFallingTicks() == 0
+                && path.get(4).slowFallingTicks() == 9, "slow falling clock");
+        PhysicsChecks.near("last slow tick", -.00225 * .98f, path.get(2).velocity().y());
+        PhysicsChecks.near("expiry", -.018 * .98f, path.get(3).velocity().y());
+        var early = expect(input + "slow_falling 100\nslow_update 3 0", INPUT_END, 4);
+        check(early.get(3).equals(path.get(3)), "early effect removal");
+        var infinite = expect(input + "slow_falling 2147483647", INPUT_END, 4);
+        check(infinite.getLast().slowFallingTicks() == Integer.MAX_VALUE, "infinite effect expired");
+        for (String bad : List.of("slow_falling -1", "slow_falling 1\nslow_falling 2",
+                "slow_update 0 1", "slow_update 1 -1", "slow_update 1 5\nslow_update 1 8", "slow_update 5 0"))
+            invalid(input + bad);
+    }
+
     public static void main(String... args) throws IOException {
         PhysicsChecks.main();
         TerrainChecks.main();
         flight(example("turn"));
+        slowFalling();
         String slab = example("slab");
         landing(slab);
         var gap = expect(example("lost-support"), NO_SUPPORT, 12);

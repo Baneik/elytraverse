@@ -63,6 +63,8 @@ final class Journal {
     private Scenario.Push push;
     private int burnStart;
     private boolean thrust;
+    private Integer pendingSlow;
+    private final Map<Integer, Integer> slowUpdates = new LinkedHashMap<>();
 
     record Sample(
             int playerTick,
@@ -78,6 +80,7 @@ final class Journal {
             int count,
             float health,
             float fallDistance,
+            int slowFallingTicks,
             boolean use,
             boolean jump,
             boolean forward,
@@ -102,6 +105,7 @@ final class Journal {
                     player.getMainHandItem().getCount(),
                     player.getHealth(),
                     (float) player.fallDistance,
+                    FlightEffects.slowFallingTicks(player),
                     options.keyUse.isDown(),
                     options.keyJump.isDown(),
                     options.keyUp.isDown(),
@@ -131,8 +135,8 @@ final class Journal {
                 || before.grounded
                         && !(command != null && command.actions().contains(Scenario.Action.DEPLOY)))
             return null;
-        var off = Physics.glide(before.v, after.look, false);
-        var on = Physics.glide(before.v, after.look, true);
+        var off = Physics.glide(before.v, after.look, false, before.slowFallingTicks > 0);
+        var on = Physics.glide(before.v, after.look, true, before.slowFallingTicks > 0);
         double move = Guidance.dist(before.p.add(off.move()), after.p);
         double a = Guidance.dist(off.velocity(), after.v),
                 b = Guidance.dist(on.velocity(), after.v);
@@ -354,10 +358,13 @@ final class Journal {
         var prefix = Plan.schedule(original, List.copyOf(commands));
         var durations = Map.copyOf(burns);
         var originalPush = push;
+        var originalUpdates = Map.copyOf(slowUpdates);
+        slowUpdates.clear();
+        pendingSlow = null;
         push = null;
         submit(
                 () -> {
-                    writeScript("partial.flight", prefix, durations, originalPush);
+                    writeScript("partial.flight", prefix, durations, originalPush, originalUpdates);
                     cycleFloor = null;
                     observationFile = null;
                 });
@@ -382,8 +389,13 @@ final class Journal {
                             if (!path.frames().get(f.tick() - 1).thrust()) start = f.tick();
                             durations.merge(start, 1, Integer::sum);
                         }
-                    writeScript("preview.flight", schedule, durations, null);
+                    writeScript("preview.flight", schedule, durations, null, Map.of());
                 });
+    }
+
+    void slowFalling(int remaining) {
+        // Record only changes that actually led to an issued command on this leg.
+        pendingSlow = remaining;
     }
 
     void tick(
@@ -407,6 +419,10 @@ final class Journal {
         }
         if (!tracing()) return;
         if (forecast != null) {
+            if (pendingSlow != null) {
+                slowUpdates.put(forecast.tick(), pendingSlow);
+                pendingSlow = null;
+            }
             commands.add(control);
             if (forecast.thrust()) {
                 if (!thrust) burnStart = forecast.tick();
@@ -473,7 +489,7 @@ final class Journal {
                             writeScript(
                                     name,
                                     Plan.schedule(task, actual),
-                                    diverted ? Map.of() : burns, push));
+                                    diverted ? Map.of() : burns, push, slowUpdates));
         }
         closed = true;
         summary.put("phase", phase);
@@ -525,7 +541,8 @@ final class Journal {
         return "LOG_ERROR".equals(error) ? Messages.tr("reason.log_error") : Messages.tr("reason.trace_limit");
     }
 
-    private void writeScript(String name, Scenario s, Map<Integer, Integer> durations, Scenario.Push recordedPush)
+    private void writeScript(String name, Scenario s, Map<Integer, Integer> durations, Scenario.Push recordedPush,
+            Map<Integer, Integer> updates)
             throws IOException {
         var flight =
                 new Scenario(
@@ -539,7 +556,7 @@ final class Journal {
                         s.edits(),
                         s.confirmations(),
                         Map.copyOf(durations),
-                        s.cancellations(), recordedPush);
+                        s.cancellations(), recordedPush, Map.copyOf(updates));
         if (observations != null) {
             observations.close();
             observations = null;
@@ -623,6 +640,7 @@ final class Journal {
                         + s.look().pitch()
                         + (s.jumpPower() == Physics.DEFAULT_JUMP_POWER ? "" : " " + s.jumpPower())
                         + "\n");
+        if (s.slowFallingTicks() > 0) b.append("slow_falling ").append(s.slowFallingTicks()).append('\n');
         b.append("gear " + g.durability() + " " + g.rockets() + " " + g.boostTicks() + "\n");
         b.append(
                 "target "

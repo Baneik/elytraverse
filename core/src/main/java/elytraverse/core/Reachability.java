@@ -76,6 +76,58 @@ public final class Reachability {
         return new Approach(plan == null ? null : plan.controls(), budget - solver.left);
     }
 
+    // Slow Falling can leave a level glide below the steering threshold.
+    // A fixed downward pitch restores lateral acceleration independently of yaw.
+    // Balance the two braking legs, then try a small fan of outward bearings.
+    static Approach covered(Scenario task, int budget, Terrain terrain) {
+        var solver = new Reachability(task, budget, terrain, true);
+        var plan = solver.turnBack();
+        return new Approach(plan == null ? null : plan.controls(), budget - solver.left);
+    }
+
+    private Plan turnBack() {
+        var from = task.start();
+        var delta = task.target().center().add(from.position().scale(-1));
+        double h = -delta.y(), vy = from.velocity().y();
+        double pitch = clamp(20 + h, 32, 42);
+        var aim = new Look(0, pitch);
+        int n = 0;
+        while (h > 0) {
+            if (n >= horizon || !charge(1)) return null;
+            var move = coast(new Vec(0, vy, 0), aim, n).move();
+            vy = move.y();
+            h += vy;
+            impulse[n++] = move.horizontal();
+        }
+        if (-vy > task.limits().descent()) return null;
+        Bend best = null;
+        for (int low = 3, high = n - 3; low <= high; ) {
+            if (!reserveEnvelope(n)) return null;
+            int split = (low + high) / 2;
+            var bend = new Bend(impulse, 0, split, n, forward);
+            if (!bend.possible()) return null;
+            if (best == null || abs(bend.imbalance()) < abs(best.imbalance())) best = bend;
+            if (bend.imbalance() < 0) low = split + 1;
+            else high = split - 1;
+        }
+        if (best == null) return null;
+        for (int i = 0; i < 16 && !exhausted; i++) {
+            var angles = best.turnBack(delta, i * 5 * PI / 8, task.target().radius() * .9);
+            if (angles == null) continue;
+            if (Physics.MODEL == Physics.Model.AXIS && !reserveEnvelope(n)) return null;
+            var path = new ArrayList<Control>();
+            best.append(angles, path);
+            path.replaceAll(c -> new Control(c.ticks(), new Look(c.look().yaw(), pitch), Set.of()));
+            var plan = verify(path, n);
+            if (plan != null) return plan;
+        }
+        return null;
+    }
+
+    private Physics.Step coast(Vec v, Look aim, int elapsed) {
+        return Physics.glide(v, aim, false, elapsed < task.start().slowFallingTicks());
+    }
+
     // Nonnegative pitch keeps vertical motion independent of horizontal steering.
     // Reserve enough height to level out before contact and stop changing pitch
     // through the final braking ticks.
@@ -83,7 +135,8 @@ public final class Reachability {
         var from = task.start();
         Vec offset = task.target().center().add(from.position().scale(-1));
         double h = -offset.y(), vy = from.velocity().y(), limit = task.limits().descent();
-        double a = .98f * .9, sink = a * .02 / (1 - a);
+        // Reserve normal braking height if the effect might expire before touchdown.
+        double a = .98f * .9, sink = a * (from.slowFallingTicks() >= horizon ? .0025 : .02) / (1 - a);
         if (limit <= sink) return null;
         double[] pitch = new double[horizon];
         int n = 0;
@@ -102,7 +155,7 @@ public final class Reachability {
             level |= h <= reserve + sink / (1 - a);
             double target = toDegrees(atan2(max(0, h - reserve), max(sink, -vy) / (1 - a)));
             previous = level ? 0 : clamp((previous + min(60, target)) / 2, 0, 60);
-            Vec move = Physics.glide(new Vec(0, vy, 0), new Look(0, previous), false).move();
+            Vec move = coast(new Vec(0, vy, 0), new Look(0, previous), n).move();
             pitch[n] = previous;
             impulse[n++] = move.horizontal();
             vy = move.y();
@@ -150,7 +203,8 @@ public final class Reachability {
         double s = v.horizontal(), u = -v.y();
         if (u < 0) return null;
         double slack = 1e-6; // Widen outward, including rounding at world-scale coordinates.
-        double drop = 0.98f * (0.9 * (u + 0.02) - 0.128 * s) - slack;
+        double levelFall = task.start().slowFallingTicks() > 0 ? .0025 : .02;
+        double drop = 0.98f * (0.9 * (u + levelFall) - 0.128 * s) - slack;
         double radius = B * s + A * 0.1 * (u + 0.08) + slack;
         Vec center = p.add(v.withY(0).scale(A));
         Vec goal = task.target().center();
@@ -251,7 +305,7 @@ public final class Reachability {
         // the vertical update and the additive term of the speed circle.
         while (y > goal.y()) {
             if (elapsed + n >= horizon || !charge(1)) return null;
-            Vec move = Physics.glide(new Vec(0, vy, 0), LEVEL, false).move();
+            Vec move = coast(new Vec(0, vy, 0), LEVEL, elapsed + n).move();
             vy = move.y();
             y += vy;
             impulse[n++] = move.horizontal();
@@ -290,7 +344,7 @@ public final class Reachability {
                 reverse = true;
             }
             Look look = look(angle, 0);
-            var step = Physics.glide(v, look, false);
+            var step = coast(v, look, elapsed + i);
             path.add(new Control(1, look, Set.of()));
             p = p.add(step.move());
             v = step.velocity();
@@ -319,13 +373,13 @@ public final class Reachability {
         double[] fast = new double[end - first];
         for (int dive = 1; dive + 6 <= fast.length && !exhausted; dive++) {
             if (!charge(1)) return null;
-            vy = Physics.glide(new Vec(0, vy, 0), down, false).move().y();
+            vy = coast(new Vec(0, vy, 0), down, first + dive - 1).move().y();
             h += vy;
             int n = 0;
             double fall = vy, height = h;
             while (height > 0 && n + dive < fast.length) {
                 if (!charge(1)) return null;
-                Vec m = Physics.glide(new Vec(0, fall, 0), LEVEL, false).move();
+                Vec m = coast(new Vec(0, fall, 0), LEVEL, first + dive + n).move();
                 fall = m.y();
                 height += fall;
                 forward[n++] = m.horizontal();
@@ -357,7 +411,7 @@ public final class Reachability {
         int gate = first;
         while (gate < end && y + Terrain.GLIDING > cell.y()) {
             if (!charge(1)) return null;
-            vy = Physics.glide(new Vec(0, vy, 0), LEVEL, false).move().y();
+            vy = coast(new Vec(0, vy, 0), LEVEL, gate).move().y();
             y += vy;
             gate++;
         }
@@ -408,7 +462,7 @@ public final class Reachability {
         for (var bend : variants) {
             if (!bend.possible()) continue;
             if (!charge(end - first)) return null;
-            Vec[] profile = bend.samples(first, stop.y(), vertical);
+            Vec[] profile = bend.samples(first, stop.y(), vertical, task.start().slowFallingTicks());
             for (int k = 0; k < 32; k++) {
                 double a = k * PI / 16;
                 Vec offset = new Vec(sin(a), 0, cos(a)).scale(task.target().radius() * .9);

@@ -47,6 +47,18 @@ final class FlightLoops {
         trail[slot] = before.position();
     }
 
+    // Two recent ignitions stayed over the pad without gaining a block of descent.
+    boolean stalledAbove(Replay.Frame frame, Target target) {
+        var p = frame.position();
+        if (frame.tick() != tick || p.y() <= target.center().y() + 2 || target.distance(p) > 6) return false;
+        for (int i = 1; i <= 2; i++) {
+            var burn = burns[(next + burns.length - i) % burns.length];
+            if (burn == null || burn.left || tick - burn.tick > MAX_AGE
+                    || target.distance(burn.position) > 6 || burn.position.y() - p.y() >= 1) return false;
+        }
+        return true;
+    }
+
     private static boolean similar(Vec a, Vec b) {
         double u = dot(a, a), v = dot(b, b);
         return min(u, v) >= .01 && max(u, v) <= 2.25 * min(u, v) && dot(a, b) >= .9 * sqrt(u * v);

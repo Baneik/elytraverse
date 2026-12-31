@@ -77,6 +77,8 @@ public final class Plan {
         for (int t : new TreeSet<>(flight.burns().keySet())) {
             text.append("boost ").append(t).append(' ').append(flight.burns().get(t)).append('\n');
         }
+        new TreeMap<>(flight.slowFallingUpdates()).forEach((t, remaining) ->
+                text.append("slow_update ").append(t).append(' ').append(remaining).append('\n'));
         var push = flight.push();
         if (push != null) {
             text.append("push ").append(push.tick());

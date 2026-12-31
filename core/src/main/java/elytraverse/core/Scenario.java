@@ -9,7 +9,14 @@ import java.util.*;
 public record Scenario(Box known, Start start, Gear gear, Target target, Limits limits, int glideTicks,
                        List<Control> controls, Map<Integer, List<Edit>> edits,
                        Set<Integer> confirmations, Map<Integer, Integer> burns, Set<Integer> cancellations,
-                       Push push) {
+                       Push push, Map<Integer, Integer> slowFallingUpdates) {
+    public Scenario(Box known, Start start, Gear gear, Target target, Limits limits, int glideTicks,
+                    List<Control> controls, Map<Integer, List<Edit>> edits,
+                    Set<Integer> confirmations, Map<Integer, Integer> burns, Set<Integer> cancellations, Push push) {
+        this(known, start, gear, target, limits, glideTicks, controls, edits, confirmations, burns, cancellations,
+                push, Map.of());
+    }
+
     public Scenario(Box known, Start start, Gear gear, Target target, Limits limits, int glideTicks,
                     List<Control> controls, Map<Integer, List<Edit>> edits,
                     Set<Integer> confirmations, Map<Integer, Integer> burns, Set<Integer> cancellations) {
@@ -20,12 +27,17 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
     public record Push(int tick, Vec position, Vec velocity) {}
     public enum Mode { GROUND, AIR, GLIDE, LANDING }
     public enum Action { JUMP, DEPLOY, IGNITE }
-    public record Start(Mode mode, Vec position, Vec velocity, Look look, float jumpPower) {
+    public record Start(Mode mode, Vec position, Vec velocity, Look look, float jumpPower, int slowFallingTicks) {
         public Start(Mode mode, Vec position, Vec velocity, Look look) {
             this(mode, position, velocity, look, Physics.DEFAULT_JUMP_POWER);
         }
 
+        public Start(Mode mode, Vec position, Vec velocity, Look look, float jumpPower) {
+            this(mode, position, velocity, look, jumpPower, 0);
+        }
+
         public Start {
+            require(slowFallingTicks >= 0, "invalid slow falling duration");
             require(jumpPower >= Physics.MIN_SPEED && jumpPower <= 128, "jump power out of range");
             require(mode == Mode.GROUND || jumpPower == Physics.DEFAULT_JUMP_POWER, "jump power requires GROUND");
         }
@@ -54,7 +66,7 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
 
     public Scenario withTarget(Target resolved) {
         return new Scenario(known, start, gear, resolved, limits, glideTicks, controls, edits,
-                confirmations, burns, cancellations, push);
+                confirmations, burns, cancellations, push, slowFallingUpdates);
     }
 
     public static Scenario parse(String text) {
@@ -66,7 +78,8 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
     }
 
     void requireStaticTask() {
-        require(push == null && controls.isEmpty() && confirmations.isEmpty() && burns.isEmpty() && cancellations.isEmpty()
+        require(push == null && slowFallingUpdates.isEmpty() && controls.isEmpty()
+                && confirmations.isEmpty() && burns.isEmpty() && cancellations.isEmpty()
                 && edits.keySet().stream().allMatch(t -> t == 0), "expected a static task without actions or events");
     }
 
@@ -77,6 +90,8 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
         Target target = null;
         Limits limits = null;
         Integer glideTicks = null;
+        int slowFalling = 0;
+        var slowUpdates = new HashMap<Integer, Integer>();
         var controls = new ArrayList<Control>();
         var edits = new HashMap<Integer, List<Edit>>();
         var confirmations = new HashSet<Integer>();
@@ -114,6 +129,13 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
                         start = new Start(mode, vector(f, 2), v, look(f, 8),
                                 f.length == 10 ? Physics.DEFAULT_JUMP_POWER : Float.parseFloat(f[10]));
                     }
+                    case "slow_falling" -> {
+                        require(f.length == 2 && slowFalling == 0, "expected one slow_falling ticks");
+                        slowFalling = positive(f[1]);
+                    }
+                    case "slow_update" -> require(f.length == 3
+                            && slowUpdates.put(positive(f[1]), count(f[2])) == null,
+                            "expected unique slow_update tick remaining");
                     case "gear" -> {
                         require(gear == null && f.length == 4, "expected one gear durability rockets boostTicks");
                         gear = new Gear(count(f[1]), count(f[2]), count(f[3]));
@@ -168,14 +190,20 @@ public record Scenario(Box known, Start start, Gear gear, Target target, Limits 
         }
         require(known != null && start != null && gear != null && target != null && limits != null,
                 "missing known, start, gear, target or limits");
+        if (slowFalling > 0)
+            start = new Start(start.mode, start.position, start.velocity, start.look, start.jumpPower, slowFalling);
         if (!task) require(!controls.isEmpty(), "missing control");
+        if (!slowUpdates.isEmpty()) {
+            long end = Math.min(limits.ticks, controls.stream().mapToLong(Control::ticks).sum());
+            require(Collections.max(slowUpdates.keySet()) <= end, "slow update outside recorded flight");
+        }
         if (push != null)
             require(push.tick <= limits.ticks && push.tick <= controls.stream().mapToLong(Control::ticks).sum(),
                     "push outside recorded flight");
         require(gear.boostTicks == 0 || start.mode == Mode.GLIDE, "initial thrust requires GLIDE");
         edits.replaceAll((tick, changes) -> List.copyOf(changes));
         Scenario input = new Scenario(known, start, gear, target, limits, glideTicks == null ? 2 : glideTicks, List.copyOf(controls),
-                Map.copyOf(edits), Set.copyOf(confirmations), Map.copyOf(burns), Set.copyOf(cancellations), push);
+                Map.copyOf(edits), Set.copyOf(confirmations), Map.copyOf(burns), Set.copyOf(cancellations), push, Map.copyOf(slowUpdates));
         if (task) input.requireStaticTask();
         return input;
     }

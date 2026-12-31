@@ -130,7 +130,7 @@ class EntrySearch {
                 // A rocket changes velocity after displacement. The selected
                 // action and its swept movement are shared at the split itself.
                 if (node.frame.thrust() != thrust) return null;
-                var other = Physics.glide(previous.velocity(), action.look(), !thrust);
+                var other = previous.glide(previous.velocity(), action.look(), !thrust);
                 if (dist(node.frame.velocity(), other.velocity()) <= 2 * NOISE) return null;
             }
         }
@@ -192,11 +192,11 @@ class EntrySearch {
                 return null;
             // As in Cruise, also sweep the height interval from an earlier server impulse.
             if (lead != null) {
-                var probe = Physics.glide(lead, control.look(), true);
+                var probe = frame.glide(lead, control.look(), true);
                 if (world.checkLateral(frame, probe.move()) != Replay.Result.RUNNING) return null;
                 lead = age < delays[rocket] + LEAD_TICKS ? probe.velocity() : null;
             } else if (fire) {
-                lead = Physics.glide(frame.velocity(), control.look(), true).velocity();
+                lead = frame.glide(frame.velocity(), control.look(), true).velocity();
             }
             var next = world.frame(result);
             // A pending burnout must be observable before steering can differ.
@@ -208,7 +208,7 @@ class EntrySearch {
     }
 
     boolean distinguishable(Replay.Frame before, Control control, Replay.Frame after) {
-        var coast = Physics.glide(before.velocity(), control.look(), false);
+        var coast = before.glide(before.velocity(), control.look(), false);
         return dist(after.velocity(), coast.velocity()) > 2 * NOISE;
     }
 
@@ -283,7 +283,7 @@ class EntrySearch {
         var f = from.frame;
         var limit = task.limits();
         int ticks = min(256, limit.ticks() - f.tick());
-        var local = new Scenario(task.known(), new Start(Mode.GLIDE, f.position(), f.velocity(), f.look()),
+        var local = new Scenario(task.known(), f.glideStart(),
                 new Gear(task.gear().durability(), 0, 0), task.target(),
                 new Limits(ticks, 0, limit.horizontal(), limit.descent()), task.glideTicks(),
                 List.of(), Map.of(), Set.of(), Map.of(), Set.of());

@@ -19,6 +19,7 @@ final class GlideWatch {
     private static ClientPacketListener connection;
     private static Vec p, v;
     private static int tick, coast, hold;
+    private static boolean slowFalling;
 
     private static boolean samePlayer(LocalPlayer player) {
         return player != null && owner == player && world == player.level() && connection == player.connection;
@@ -55,8 +56,8 @@ final class GlideWatch {
         Vec speed = velocity(player);
         boolean clear = false;
         if (p != null && player.tickCount == tick + 1) {
-            var off = Physics.glide(v, look(player), false);
-            var on = Physics.glide(v, look(player), true);
+            var off = Physics.glide(v, look(player), false, slowFalling);
+            var on = Physics.glide(v, look(player), true, slowFalling);
             clear =
                     Guidance.dist(now, p.add(off.move())) < 1e-6
                             && Guidance.dist(speed, off.velocity()) < 1e-6
@@ -66,6 +67,7 @@ final class GlideWatch {
         p = now;
         v = speed;
         tick = player.tickCount;
+        slowFalling = FlightEffects.slowFallingTicks(player) > 0;
     }
 
     static void remember(LocalPlayer player, int until) {

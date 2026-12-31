@@ -27,7 +27,15 @@ public final class Replay {
     public record Frame(int tick, int version, Mode mode, Vec position, Vec velocity, Look look,
                         int requested, int available, boolean pending, boolean awaitingThrust,
                         int boostLeft, boolean thrust, int contactTick, Vec contact, Vec impact,
-                        int stable, Cell cell, Result result) {
+                        int stable, Cell cell, Result result, int slowFallingTicks) {
+        Physics.Step glide(Vec v, Look aim, boolean powered) {
+            return Physics.glide(v, aim, powered, slowFallingTicks > 0);
+        }
+
+        Start glideStart() {
+            return new Start(Mode.GLIDE, position, velocity, look, Physics.DEFAULT_JUMP_POWER, slowFallingTicks);
+        }
+
         public static final String HEADER = "tick,version,mode,x,y,z,vx,vy,vz,yaw,pitch,requested,available,"
                 + "pending,awaitingThrust,boostLeft,thrust,contactTick,touchX,touchY,touchZ,"
                 + "impactVx,impactVy,impactVz,stable,"
@@ -49,7 +57,7 @@ public final class Replay {
     private final Scenario input;
     private final Terrain terrain;
     private final boolean prepared;
-    private int tick;
+    private int tick, slowFallingTicks;
     private Mode mode;
     private Vec position, velocity;
     private Look look;
@@ -78,6 +86,7 @@ public final class Replay {
         this.input = input;
         terrain = snapshot;
         this.prepared = prepared;
+        slowFallingTicks = input.start().slowFallingTicks();
         mode = input.start().mode();
         position = input.start().position();
         velocity = input.start().velocity();
@@ -92,6 +101,7 @@ public final class Replay {
         prepared = source.prepared;
         terrain = view;
         tick = source.tick;
+        slowFallingTicks = source.slowFallingTicks;
         mode = source.mode;
         position = source.position;
         velocity = source.velocity;
@@ -103,6 +113,11 @@ public final class Replay {
         contactTick = source.contactTick;
         stable = source.stable;
         glideLanding = source.glideLanding;
+    }
+
+    void slowFalling(int remaining) {
+        if (remaining < 0) throw new IllegalArgumentException("negative slow falling duration");
+        slowFallingTicks = remaining;
     }
 
     Replay fork() {
@@ -131,7 +146,7 @@ public final class Replay {
         // and latest possible impulses, not with a stationary player's feet.
         if (before.awaitingThrust() && before.velocity().horizontal() <= .3) {
             var recent = Physics.impulse(before.velocity(), Physics.prepare(before.look()));
-            otherY = from.y() + Physics.glide(recent, attitude, false).move().y();
+            otherY = from.y() + Physics.glide(recent, attitude, false, before.slowFallingTicks() > 0).move().y();
         }
         double low = Math.min(serverY, otherY);
         double height = Terrain.GLIDING + Math.abs(otherY - serverY);
@@ -218,7 +233,7 @@ public final class Replay {
     Frame frame(Result result) {
         return new Frame(tick, terrain.version(), mode, position, velocity, look, requested,
                 input.gear().rockets() - requested, pending, awaitingThrust, boostLeft, thrust,
-                contactTick, contact, impact, stable, cell, result);
+                contactTick, contact, impact, stable, cell, result, slowFallingTicks);
     }
 
     private double height() {
@@ -251,7 +266,12 @@ public final class Replay {
 
     Result step(Look nextLook, Set<Action> actions, boolean confirm, int burn) {
         tick++;
+        if (!input.slowFallingUpdates().isEmpty()) {
+            var update = input.slowFallingUpdates().get(tick);
+            if (update != null) slowFalling(update);
+        }
         Result result = advance(nextLook, actions, confirm, burn);
+        if (slowFallingTicks > 0 && slowFallingTicks != Integer.MAX_VALUE) slowFallingTicks--;
         var push = input.push();
         if (push != null && push.tick() == tick && result == Result.RUNNING
                 && !applyPush(push.position(), push.velocity()))
@@ -293,10 +313,11 @@ public final class Replay {
             awaitingThrust = false;
             if (mode == GLIDE) boostLeft = burn;
         }
-        if (mode == LANDING) return slide();
+        boolean slowFalling = slowFallingTicks > 0;
+        if (mode == LANDING) return slide(slowFalling);
         if (mode == GLIDE && attitude == null) attitude = Physics.prepare(look);
-        var step = mode == GLIDE ? Physics.glide(velocity, attitude, boostLeft > 0)
-                : Physics.travel(velocity, mode == GROUND, jump, input.start().jumpPower());
+        var step = mode == GLIDE ? Physics.glide(velocity, attitude, boostLeft > 0, slowFalling)
+                : Physics.travel(velocity, mode == GROUND, jump, input.start().jumpPower(), slowFalling);
         if (mode == GROUND && !jump) return horizontal(step.move(), step.velocity(), "");
         if (jump) mode = AIR;
         Hit hit = terrain.motion(position, step.move(), height(), null);
@@ -337,9 +358,9 @@ public final class Replay {
         return horizontal(rest, next, target.surface());
     }
 
-    private Result slide() {
+    private Result slide(boolean slowFalling) {
         int age = tick - contactTick;
-        var step = glideLanding ? Physics.slide(velocity, look, age, input.glideTicks())
+        var step = glideLanding ? Physics.slide(velocity, look, age, input.glideTicks(), slowFalling)
                 : Physics.travel(velocity, true, false);
         velocity = step.move();
         if (velocity.y() > 0) return Result.LIFTED;
